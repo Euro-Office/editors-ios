@@ -21,7 +21,7 @@ cd Engine && EO_RUNTIME_DIR=<runtime> swift test
 
 The runtime directory holds core's libraries, x2t, `DoctRenderer.config`, sdkjs and the fonts. On macOS the framework finds core's libraries at `CORE_LIBS_MAC` (its rpath); an app embeds them instead.
 
-`EditorsUI` (iOS) is the editor's UI: `EditorViewController(fileURL:)` shows a document, its pages in a `UIScrollView` drawn by `CATiledLayer`s (512 px tiles, up to 4x zoom; after an edit only the engine's `dirtyPages` are drawn again, over a picture of their old tiles). Edit edits text in documents and presentations: a tap places the cursor, a double tap selects a word, a long press and drag selects; the keyboard goes through `UITextInput` (marked text as the engine's composing text), keys through `UIKeyCommand`, cut/copy/paste through `UIEditMenuInteraction` and the pasteboard (plain text and sdkjs' own format), undo through the responder's `UndoManager` (the engine's history). The app saves: `onChange`, `save(to:)`, `onClose` and `close()` fit `UIDocument`.
+`EditorsUI` (iOS) is the editor's UI: `EditorViewController(fileURL:)` shows a document, its pages in a `UIScrollView`, each a base image rendered whole at the screen's resolution (the visible pages at once, 2 ahead and 1 behind while the engine is idle) with `CATiledLayer` tiles over it only where zooming in needs more detail (512 px tiles, up to 4x zoom); after an edit only the engine's `dirtyPages` are drawn again, the old base image and tiles stay until the new ones are there. Edit edits text in documents and presentations: a tap places the cursor, a double tap selects a word, a long press and drag selects; the keyboard goes through `UITextInput` (marked text as the engine's composing text), keys through `UIKeyCommand`, cut/copy/paste through `UIEditMenuInteraction` and the pasteboard (plain text and sdkjs' own format), undo through the responder's `UndoManager` (the engine's history). The app saves: `onChange`, `save(to:)`, `onClose` and `close()` fit `UIDocument`.
 
 Find and replace use the system's find bar (`UIFindInteraction`: the magnifying glass, Command-F and Command-G, the Edit menu); the engine searches and selects the current match, replacing works while editing. Spelling is checked while editing documents and presentations: `UITextChecker` answers the engine's spelling requests on the engine's thread, 30 ms at a time (`WordSpellChecker` in EditorsKit gives sdkjs' languages, LCIDs, the system's spelling languages; there are no dictionaries to download), and the engine underlines the misspelled words. A tap on one shows its suggestions, Learn Spelling and Ignore Spelling in the edit menu.
 
@@ -76,13 +76,13 @@ The simulator is much slower and erratic (17-46 s to open): don't measure there.
 Done:
 - core's doctrenderer converted a metafile texture (EMF, WMF, SVG) to a PNG file on each draw, about 250 ms per tile; it converts it once now
 - tiles pass their area to sdkjs (`graphics.updatedRect`), so drawings outside it are skipped
+- pages: a base image per page in one render (a page costs about as much as 4 tiles, not 15), prefetched in the scroll direction when the engine is idle; tiles only when zoomed in. Renders are logged and in signposts (subsystem `eu.eurooffice.editors`, category `render`): `xcrun devicectl device process launch --console --environment-variables '{"OS_ACTIVITY_DT_MODE":"1"}'` or Instruments
 
 Tiles took 300 ms on macOS before, 20-30 ms after (a page of 256 px tiles matches the whole page as before).
 
 Next:
-- tiles: the rest of a tile's cost is sdkjs drawing the page's text, whatever the tile's size: use large tiles (a screen's width) and a low resolution level first
 - opening: load sdkjs while the document browser shows, and have the next editor's sdkjs ready after a document opens; show a cached picture of the first page until it is laid out; check whether a smaller sdkjs bundle parses faster
 - saving: only sdkjs' export has to run on the engine thread, x2t's conversion could run on another one
 - launch: make the font index once per app version in the background; merge core's frameworks (mergeable libraries) for fewer to load
-- memory: measure JavaScriptCore's heap and the tile cache, iOS ends apps that use too much
+- memory: measure JavaScriptCore's heap and the base images (up to 22 MB each, about 8 kept) and tiles, iOS ends apps that use too much
 - not V8: without JIT both engines only interpret, and V8's code cache would save at most part of sdkjs' 0.8-1.2 s

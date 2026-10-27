@@ -3,24 +3,25 @@
 
 #if os(iOS)
 import EditorsEngine
+import os
 import UIKit
 
 /// A document's pages below each other, white on any background, with pinch zoom. The pages fit
 /// the view's width (spreadsheets, one large page, are shown at a readable scale instead). Each
-/// page draws its tiles on demand through the engine.
+/// page shows a base image rendered whole, and tiles over it when zoomed in (see PageCanvasView+Pages).
 ///
 /// While `editing`, it takes the keyboard and taps place the cursor (see PageCanvasView+Editing
 /// and +TextInput); it draws the cursor and the selection over the pages. Otherwise a double tap zooms.
 final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
-    private static let gap: CGFloat = 16
+    static let gap: CGFloat = 16
     /// Points per millimeter below which a page is too small to read without zooming
     private static let minimumScale: CGFloat = 1
 
     let session: EditorSession
-    private let document: EODocument
+    let document: EODocument
     let contentView = UIView()
-    private var pageViews: [PageView] = []
+    private(set) var pageViews: [PageView] = []
     private var pageSizes: [CGSize]
     private var laidOutWidth: CGFloat = 0
     private var laidOutHeight: CGFloat = 0
@@ -45,6 +46,10 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     var spellChecker: SpellChecker?
     var checkingSpelling = false
     private var layingOut = false
+    // See PageCanvasView+Pages
+    let baseRenders = OSAllocatedUnfairLock(initialState: BaseRenders())
+    var lastOffsetY: CGFloat = 0
+    var scrollingDown = true
 
     private let caretLayer = CAShapeLayer()
     private let selectionLayer = CAShapeLayer()
@@ -89,6 +94,8 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         addGestures()
         addInteraction(editMenu)
         addInteraction(findInteraction)
+        NotificationCenter.default.addObserver(self, selector: #selector(dropHiddenBases),
+                                               name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         engineUndoManager.perform = { [weak self] undo in
             self?.run(edit: true, reveal: true) { undo ? try $0.undo() : try $0.redo() }
         }
@@ -122,8 +129,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             if pageView.frame != frame {
                 pageView.frame = frame
                 pageView.layer.shadowPath = UIBezierPath(rect: pageView.bounds).cgPath
-                pageView.removeStaleTiles()
-                pageView.setNeedsDisplay()
+                pageView.resized()
             }
             top += pageSize.height + Self.gap
         }
@@ -132,6 +138,10 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         contentView.center = CGPoint(x: contentWidth * zoomScale / 2, y: top * zoomScale / 2)
         contentSize = CGSize(width: contentWidth * zoomScale, height: top * zoomScale)
         updateOverlays()
+        updatePages()
+        #if DEBUG
+        scrollForChecks()
+        #endif
     }
 
     private func addPageViews() {
@@ -141,15 +151,19 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             pageViews.append(pageView)
         }
         while pageViews.count > pageSizes.count {
-            let pageView = pageViews.removeLast()
-            pageView.removeStaleTiles()
-            pageView.removeFromSuperview()
+            pageViews.removeLast().removeFromSuperview()
         }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
 
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { updateOverlays() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        updateOverlays()
+        updatePages()
+        #if DEBUG
+        scrollForChecks()
+        #endif
+    }
 
     func zoom(at point: CGPoint) {
         if zoomScale > 1.01 {
@@ -178,8 +192,8 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         }
     }
 
-    /// Shows a state: draws its dirty pages again (the old tiles stay until the new ones are
-    /// drawn), the cursor and the selection, and lays out the pages left while some are pending.
+    /// Shows a state: draws its dirty pages again (the old base images and tiles stay until the
+    /// new ones are drawn), the cursor and the selection, and lays out the pages left while some are pending.
     func apply(_ state: EditorState, pageSizes: [CGSize]? = nil, edited: Bool = false) {
         if let pageSizes, pageSizes != self.pageSizes {
             self.pageSizes = pageSizes
@@ -187,6 +201,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             layoutPages()
         }
         for page in state.dirtyPages where pageViews.indices.contains(page) { pageViews[page].redraw() }
+        updatePages()
         self.state = state
         updateUndo()
         updateOverlays()
@@ -320,86 +335,5 @@ final class EngineUndoManager: UndoManager {
     override var canRedo: Bool { canRedoNow }
     override func undo() { if canUndoNow { perform?(true) } }
     override func redo() { if canRedoNow { perform?(false) } }
-}
-
-/// Draws its tiles without fading them in, so that redrawn pages don't flicker.
-private final class TiledLayer: CATiledLayer {
-    override class func fadeDuration() -> CFTimeInterval { 0 }
-}
-
-/// A page whose tiles the engine renders when they come into view, at the zoom's level of detail.
-/// CATiledLayer keeps showing the coarser tiles until the sharper ones are drawn.
-private final class PageView: UIView {
-
-    /// Pictures of the page before it was drawn again, below it: CATiledLayer drops its tiles
-    /// at once, so these show where the new ones aren't drawn yet (the last two, as the latest
-    /// may have been taken before all tiles were drawn)
-    private var staleTiles: [UIView] = []
-
-    override class var layerClass: AnyClass { TiledLayer.self }
-
-    private let document: EODocument
-    private let page: Int32
-    /// The page's size in points, for the tiles drawn on CATiledLayer's threads
-    private var size = CGSize.zero
-
-    init(document: EODocument, page: Int) {
-        self.document = document
-        self.page = Int32(page)
-        super.init(frame: .zero)
-        backgroundColor = .white
-        let tiledLayer = layer as! CATiledLayer
-        tiledLayer.tileSize = CGSize(width: 512, height: 512)
-        // Levels: half, full, 2x and 4x the screen's resolution
-        tiledLayer.levelsOfDetail = 4
-        tiledLayer.levelsOfDetailBias = 2
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.2
-        layer.shadowRadius = 4
-        layer.shadowOffset = CGSize(width: 0, height: 1)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
-
-    override var frame: CGRect {
-        didSet { size = bounds.size }
-    }
-
-    /// Draws the page again, showing its old tiles until the new ones are drawn.
-    func redraw() {
-        if let snapshot = snapshotView(afterScreenUpdates: false) {
-            snapshot.frame = frame
-            snapshot.isUserInteractionEnabled = false
-            superview?.insertSubview(snapshot, belowSubview: self)
-            staleTiles.append(snapshot)
-            if staleTiles.count > 2 { staleTiles.removeFirst().removeFromSuperview() }
-            backgroundColor = .clear
-        }
-        setNeedsDisplay()
-    }
-
-    func removeStaleTiles() {
-        staleTiles.forEach { $0.removeFromSuperview() }
-        staleTiles = []
-        backgroundColor = .white
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        // Pixels per point at this tile's level of detail
-        let scale = context.ctm.a
-        let pageWidth = Int((size.width * scale).rounded()), pageHeight = Int((size.height * scale).rounded())
-        let x = Int((rect.minX * scale).rounded()), y = Int((rect.minY * scale).rounded())
-        let width = min(Int((rect.width * scale).rounded()), pageWidth - x)
-        let height = min(Int((rect.height * scale).rounded()), pageHeight - y)
-        guard width > 0, height > 0 else { return }
-        let tile = EngineThread.shared.sync { [document, page] in
-            document.renderTile(page: page, pageWidth: Int32(pageWidth), pageHeight: Int32(pageHeight),
-                                x: Int32(x), y: Int32(y), width: Int32(width), height: Int32(height))
-        }
-        guard let tile else { return }
-        UIImage(cgImage: tile).draw(in: CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale,
-                                               width: CGFloat(width) / scale, height: CGFloat(height) / scale))
-    }
 }
 #endif
