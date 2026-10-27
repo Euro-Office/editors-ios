@@ -6,13 +6,15 @@ import Foundation
 import PackageDescription
 
 // EditorsKit on the engine, which build.sh builds into build/EOEngine.xcframework.
-// On iOS, core's libraries are frameworks the app embeds: with EO_CORE_FRAMEWORKS set, the package
-// uses build.sh's build/core/*.xcframework and runs the tests on the resources it copied (a device
-// can't read the Mac's runtime directory). An environment variable, as SwiftPM caches the manifest.
+// On iOS, core's libraries are frameworks the app embeds: when build.sh made build/core/*.xcframework,
+// the package uses them, and the tests run on the resources it copied into TestData if it did (a
+// device can't read the Mac's runtime directory). Checks for files, as Xcode doesn't pass the
+// environment to manifests; SwiftPM caches the manifest, so touch it after building them.
 let coreFrameworks = ["DjVuFile", "DocxRenderer", "EpubFile", "Fb2File", "HWPFile", "HtmlFile2", "IWorkFile",
                       "OFDFile", "PdfFile", "StarMathConverter", "UnicodeConverter", "XpsFile", "doctrenderer",
                       "graphics", "kernel", "kernel_network", "ooxmlsignature", "x2t"]
-let withCoreFrameworks = ProcessInfo.processInfo.environment["EO_CORE_FRAMEWORKS"] != nil
+func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: "\(Context.packageDirectory)/\(path)") }
+let withCoreFrameworks = exists("build/core")
 
 let package = Package(
     name: "EditorsEngine",
@@ -28,6 +30,6 @@ let package = Package(
         .target(name: "EditorsEngine", dependencies: [.product(name: "EditorsKit", package: "EditorsKit"), "EOEngine"]
             + (withCoreFrameworks ? coreFrameworks.map { .target(name: $0, condition: .when(platforms: [.iOS])) } : [])),
         .testTarget(name: "EditorsEngineTests", dependencies: ["EditorsEngine"],
-                    resources: withCoreFrameworks ? [.copy("TestData")] : [])
+                    resources: exists("Tests/EditorsEngineTests/TestData") ? [.copy("TestData")] : [])
     ] + (withCoreFrameworks ? coreFrameworks.map { .binaryTarget(name: $0, path: "build/core/\($0).xcframework") } : [])
 )
