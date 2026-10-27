@@ -4,6 +4,7 @@
 #import "EOEngine.h"
 
 #include "Document.h"
+#include "DesktopEditor/fontengine/FontsAssistant.h"
 
 #include <memory>
 
@@ -18,6 +19,14 @@ static std::wstring ToWide(NSString *value)
 + (BOOL)initializeWithRuntimeDirectory:(NSString *)runtimeDirectory
 {
     return eo::Document::Initialize(ToWide(runtimeDirectory));
+}
+
++ (void)generateFontIndexWithFontDirectories:(NSArray<NSString *> *)fontDirectories indexDirectory:(NSString *)indexDirectory
+{
+    std::vector<std::wstring> directories;
+    for (NSString *directory in fontDirectories)
+        directories.push_back(ToWide(directory));
+    ASC::CFontsAssistant(directories, ToWide(indexDirectory)).Check();
 }
 
 @end

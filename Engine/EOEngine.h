@@ -14,6 +14,11 @@ static const int EODocumentErrorPassword = 91;
 /// Process-wide setup. The directory holds DoctRenderer.config, sdkjs and fonts.
 + (BOOL)initializeWithRuntimeDirectory:(NSString *)runtimeDirectory NS_SWIFT_NAME(initialize(runtimeDirectory:));
 
+/// Writes the font index (AllFonts.js, font_selection.bin) of the fonts in fontDirectories and the
+/// system's fonts into indexDirectory, removing its other files. The index holds absolute paths,
+/// so it is made on the device, again whenever the app's location changes.
++ (void)generateFontIndexWithFontDirectories:(NSArray<NSString *> *)fontDirectories indexDirectory:(NSString *)indexDirectory NS_SWIFT_NAME(generateFontIndex(fontDirectories:into:));
+
 @end
 
 /// A document open in the engine (eo::Document).
