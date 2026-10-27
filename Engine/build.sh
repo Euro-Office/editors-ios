@@ -14,7 +14,7 @@
 #                       resources, with EO_SAMPLE_DOCX, for running them on a device (optional)
 #
 # With iOS slices, core's frameworks become xcframeworks too (Engine/build/core); the package
-# uses them when EO_CORE_FRAMEWORKS is set (see Package.swift).
+# uses them when they exist (see Package.swift).
 set -eu
 
 ENGINE_DIR=$(cd "$(dirname "$0")" && pwd)
