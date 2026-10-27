@@ -17,6 +17,8 @@ public final class EditorViewController: UIViewController {
     public var onChange: (() -> Void)?
     /// The editor is dismissed: save if needed, then call `close()`.
     public var onClose: (() -> Void)?
+    /// Opens editable documents in edit mode, as for a new document; set it before showing the editor.
+    public var startsEditing = false
 
     private let fileURL: URL
     private let document = EODocument()
@@ -133,7 +135,7 @@ public final class EditorViewController: UIViewController {
         // Spreadsheets and PDFs are edited in later versions
         let editable = writableFormats.contains(fileURL.pathExtension.lowercased()) && state.sheet == nil && state.pdf == nil
         if editable {
-            setEditing(false, animated: false)
+            setEditing(startsEditing, animated: false)
             navigationItem.rightBarButtonItems = [editButtonItem, redoButton, undoButton]
         } else {
             let readOnly = UIBarButtonItem(title: String(localized: "Read-Only"), style: .plain, target: nil, action: nil)
