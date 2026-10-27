@@ -40,6 +40,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     }
     let engineUndoManager = EngineUndoManager()
     private(set) lazy var editMenu = UIEditMenuInteraction(delegate: self)
+    private(set) lazy var findInteraction = UIFindInteraction(sessionDelegate: self)
     // See PageCanvasView+Spelling
     var spellChecker: SpellChecker?
     var checkingSpelling = false
@@ -87,6 +88,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         }
         addGestures()
         addInteraction(editMenu)
+        addInteraction(findInteraction)
         engineUndoManager.perform = { [weak self] undo in
             self?.run(edit: true, reveal: true) { undo ? try $0.undo() : try $0.redo() }
         }
@@ -264,7 +266,8 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             caretLayer.path = caret
             blink()
         }
-        selectionLayer.path = polygons(editing ? (state?.selection ?? []).map { ($0.page, $0.points) } : [])
+        // Find selects its matches, also while viewing
+        selectionLayer.path = polygons(editing || state?.search != nil ? (state?.selection ?? []).map { ($0.page, $0.points) } : [])
         drawingsLayer.path = polygons(editing ? (state?.drawings ?? []).map { ($0.page, $0.points) } : [])
         CATransaction.commit()
     }

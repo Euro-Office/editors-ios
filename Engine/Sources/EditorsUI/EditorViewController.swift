@@ -32,6 +32,9 @@ public final class EditorViewController: UIViewController {
     private lazy var redoButton = UIBarButtonItem(
         title: String(localized: "Redo"), image: UIImage(systemName: "arrow.uturn.forward"),
         primaryAction: UIAction { [weak self] _ in self?.canvas?.engineUndoManager.redo() })
+    private lazy var findButton = UIBarButtonItem(
+        title: String(localized: "Find"), image: UIImage(systemName: "magnifyingglass"),
+        primaryAction: UIAction { [weak self] _ in self?.findAndReplace(nil) })
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
@@ -85,6 +88,8 @@ public final class EditorViewController: UIViewController {
     public override func setEditing(_ editing: Bool, animated: Bool) {
         super.setEditing(editing, animated: animated)
         canvas?.editing = editing
+        // Takes Command-F while the canvas doesn't take the keyboard
+        if !editing { becomeFirstResponder() }
         undoButton.isHidden = !editing
         redoButton.isHidden = !editing
     }
@@ -136,16 +141,30 @@ public final class EditorViewController: UIViewController {
         let editable = writableFormats.contains(fileURL.pathExtension.lowercased()) && state.sheet == nil && state.pdf == nil
         if editable {
             setEditing(startsEditing, animated: false)
-            navigationItem.rightBarButtonItems = [editButtonItem, redoButton, undoButton]
+            navigationItem.rightBarButtonItems = [editButtonItem, redoButton, undoButton, findButton]
         } else {
             let readOnly = UIBarButtonItem(title: String(localized: "Read-Only"), style: .plain, target: nil, action: nil)
             readOnly.isEnabled = false
-            navigationItem.rightBarButtonItem = readOnly
+            navigationItem.rightBarButtonItems = [readOnly, findButton]
+            becomeFirstResponder()
         }
         #if DEBUG
         if editable { typeForChecks() }
+        findForChecks()
         #endif
     }
+
+    // MARK: - Find (Command-F, Command-G, the Edit menu)
+
+    public override var canBecomeFirstResponder: Bool { true }
+
+    public override func find(_ sender: Any?) { canvas?.findInteraction.presentFindNavigator(showingReplace: false) }
+
+    public override func findAndReplace(_ sender: Any?) { canvas?.findInteraction.presentFindNavigator(showingReplace: isEditing) }
+
+    public override func findNext(_ sender: Any?) { canvas?.findInteraction.findNext() }
+
+    public override func findPrevious(_ sender: Any?) { canvas?.findInteraction.findPrevious() }
 
     private func update(_ state: EditorState, edited: Bool) {
         undoButton.isEnabled = state.toolbar.canUndo
@@ -177,6 +196,13 @@ public final class EditorViewController: UIViewController {
         guard UserDefaults.standard.bool(forKey: "EOSelectTyped") else { return }
         for _ in text { canvas.key(37, shift: true) }
         canvas.run({ try $0.state() }, then: { [weak canvas] _ in canvas?.showEditMenuAtSelection() })
+    }
+
+    /// -EOFind <text> opens the find bar with the text.
+    private func findForChecks() {
+        guard let text = UserDefaults.standard.string(forKey: "EOFind"), let canvas else { return }
+        canvas.findInteraction.searchText = text
+        findAndReplace(nil)
     }
     #endif
 }
