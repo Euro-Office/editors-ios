@@ -5,7 +5,7 @@
 import Foundation
 import PackageDescription
 
-// EditorsKit on the engine, which build.sh builds into build/EOEngine.xcframework.
+// EditorsKit on the engine, which build.sh builds into build/EOEngine.xcframework, and the editors' UI.
 // On iOS, core's libraries are frameworks the app embeds: when build.sh made build/core/*.xcframework,
 // the package uses them, and the tests run on the resources it copied into TestData if it did (a
 // device can't read the Mac's runtime directory). Checks for files, as Xcode doesn't pass the
@@ -20,7 +20,8 @@ let package = Package(
     name: "EditorsEngine",
     platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
-        .library(name: "EditorsEngine", targets: ["EditorsEngine"])
+        .library(name: "EditorsEngine", targets: ["EditorsEngine"]),
+        .library(name: "EditorsUI", targets: ["EditorsUI"])
     ],
     dependencies: [
         .package(name: "EditorsKit", path: "..")
@@ -29,6 +30,8 @@ let package = Package(
         .binaryTarget(name: "EOEngine", path: "build/EOEngine.xcframework"),
         .target(name: "EditorsEngine", dependencies: [.product(name: "EditorsKit", package: "EditorsKit"), "EOEngine"]
             + (withCoreFrameworks ? coreFrameworks.map { .target(name: $0, condition: .when(platforms: [.iOS])) } : [])),
+        // UIKit, iOS only: its sources are empty on macOS
+        .target(name: "EditorsUI", dependencies: ["EditorsEngine"]),
         .testTarget(name: "EditorsEngineTests", dependencies: ["EditorsEngine"],
                     resources: exists("Tests/EditorsEngineTests/TestData") ? [.copy("TestData")] : [])
     ] + (withCoreFrameworks ? coreFrameworks.map { .binaryTarget(name: $0, path: "build/core/\($0).xcframework") } : [])

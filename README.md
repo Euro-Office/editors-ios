@@ -21,6 +21,8 @@ cd Engine && EO_RUNTIME_DIR=<runtime> swift test
 
 The runtime directory holds core's libraries, x2t, `DoctRenderer.config`, sdkjs and the fonts. On macOS the framework finds core's libraries at `CORE_LIBS_MAC` (its rpath); an app embeds them instead.
 
+`EditorsUI` (iOS) is the editor's UI: `EditorViewController(fileURL:)` shows a document read-only, its pages in a `UIScrollView` drawn by `CATiledLayer`s (512 px tiles, up to 4x zoom). All engine calls run on one thread with a 16 MB stack (`EngineThread`). The app bundles the runtime as `Runtime/` (DoctRenderer.config, sdkjs, empty, fonts).
+
 ## Runtime on the device
 
 The app bundle is read-only, so the app makes a runtime folder in its container: links to the bundle's `DoctRenderer.config`, `sdkjs` and `empty`, and the font index, which `EOEngine.generateFontIndex(fontDirectories:into:)` writes from the bundled fonts and the system's. The index holds absolute paths, so it can't be prebuilt, and it is made again when the app's location changes (each install and update). The simulator can read the Mac's files and hides such path bugs: check on a device.
