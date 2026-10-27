@@ -6,15 +6,18 @@ import EditorsEngine
 import XCTest
 
 /// Runs the engine with the runtime in EO_RUNTIME_DIR (core's libraries, x2t, sdkjs, fonts) and
-/// document-templates' sample, from EO_SAMPLE_DOCX or MobileEditors' checkout.
+/// document-templates' sample, from EO_SAMPLE_DOCX or MobileEditors' checkout; on a device with the
+/// runtime and sample that build.sh copied into the tests' resources.
 final class EngineDocumentTests: XCTestCase {
 
     func testOpenEditRenderAndSaveADocument() throws {
-        guard let runtime = ProcessInfo.processInfo.environment["EO_RUNTIME_DIR"] else {
+        let bundled = Self.resources()
+        guard let runtime = ProcessInfo.processInfo.environment["EO_RUNTIME_DIR"] ?? bundled?.appendingPathComponent("runtime").path else {
             throw XCTSkip("EO_RUNTIME_DIR not set")
         }
         let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..")
-        let sample = try XCTUnwrap(([ProcessInfo.processInfo.environment["EO_SAMPLE_DOCX"]] + [
+        let sample = try XCTUnwrap(([ProcessInfo.processInfo.environment["EO_SAMPLE_DOCX"],
+                                     bundled?.appendingPathComponent("sample.docx").path] + [
             "../document-templates/sample/sample.docx",  // editors-ios in MobileEditors
             "../MobileEditors/document-templates/sample/sample.docx"
         ].map { repository.appendingPathComponent($0).standardized.path }).compactMap { $0 }
@@ -58,6 +61,15 @@ final class EngineDocumentTests: XCTestCase {
         let saved = temp.appendingPathComponent("saved.docx")
         XCTAssertEqual(0, document.save(to: saved.path, extension: "docx"))
         XCTAssertGreaterThan(try FileManager.default.attributesOfItem(atPath: saved.path)[.size] as? Int ?? 0, 0)
+    }
+
+    /// The tests' resources (TestData/ in SwiftPM's resource bundle), if they were copied
+    private static func resources() -> URL? {
+        let bundles = Bundle.allBundles.flatMap { bundle in
+            [bundle.bundleURL] + ((try? FileManager.default.contentsOfDirectory(at: bundle.bundleURL, includingPropertiesForKeys: nil)) ?? [])
+        }
+        return bundles.map { $0.appendingPathComponent("TestData") }
+            .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("runtime/DoctRenderer.config").path) }
     }
 
     /// RGBA of a pixel, as Core Graphics reads the tile
