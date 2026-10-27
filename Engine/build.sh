@@ -10,6 +10,11 @@
 #   CORE_LIBS_MAC       core built for macOS (runtime dir with lib*.dylib)
 #   CORE_LIBS_IOS, CORE_LIBS_IOS_SIM   core built for iOS devices and simulators (optional)
 #   BUILD_DIR           build trees (default: Engine/build); the xcframework goes to Engine/build
+#   EO_RUNTIME_DIR      runtime (sdkjs, fonts, DoctRenderer.config) to put into the tests'
+#                       resources, with EO_SAMPLE_DOCX, for running them on a device (optional)
+#
+# With iOS slices, core's frameworks become xcframeworks too (Engine/build/core); the package
+# uses them when EO_CORE_FRAMEWORKS is set (see Package.swift).
 set -eu
 
 ENGINE_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -37,6 +42,31 @@ build_slice() {
 [ -n "${CORE_LIBS_IOS_SIM:-}" ] && build_slice ios-sim "$CORE_LIBS_IOS_SIM" \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0
 [ -n "$FRAMEWORKS" ] || { echo "Set CORE_LIBS_MAC, CORE_LIBS_IOS or CORE_LIBS_IOS_SIM" >&2; exit 1; }
+
+# core's frameworks, from the iOS slices that were built
+core_slices=""
+for libs in ${CORE_LIBS_IOS:-} ${CORE_LIBS_IOS_SIM:-}; do core_slices="$core_slices $libs"; done
+if [ -n "$core_slices" ]; then
+    rm -rf "$ENGINE_DIR/build/core"
+    mkdir -p "$ENGINE_DIR/build/core"
+    first=$(echo $core_slices | cut -d' ' -f1)
+    for framework in "$first"/*.framework; do
+        name=$(basename "$framework" .framework)
+        args=""
+        for libs in $core_slices; do args="$args -framework $libs/$name.framework"; done
+        # shellcheck disable=SC2086
+        xcodebuild -create-xcframework $args -output "$ENGINE_DIR/build/core/$name.xcframework" >/dev/null
+    done
+fi
+
+# The tests' resources for a device: the runtime without core's libraries, and the sample
+if [ -n "${EO_RUNTIME_DIR:-}" ]; then
+    resources=$ENGINE_DIR/Tests/EditorsEngineTests/TestData
+    rm -rf "$resources"
+    mkdir -p "$resources/runtime"
+    cp -R "$EO_RUNTIME_DIR/DoctRenderer.config" "$EO_RUNTIME_DIR/sdkjs" "$EO_RUNTIME_DIR/fonts" "$EO_RUNTIME_DIR/empty" "$resources/runtime/"
+    cp "${EO_SAMPLE_DOCX:?}" "$resources/sample.docx"
+fi
 
 rm -rf "$ENGINE_DIR/build/EOEngine.xcframework"
 # shellcheck disable=SC2086

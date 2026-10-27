@@ -24,7 +24,11 @@ set_target_properties(eoengine PROPERTIES
     MACOSX_FRAMEWORK_IDENTIFIER org.eurooffice.EOEngine
     INSTALL_NAME_DIR "@rpath"
     BUILD_WITH_INSTALL_NAME_DIR ON
-    # ponytail: core's dylibs are found at their build path (macOS development only); an app
-    # embeds them as frameworks next to EOEngine.framework and sets this to @loader_path/..
-    BUILD_RPATH "${CORE_LIBS_DIR}"
 )
+if(IOS)
+    # core's frameworks are embedded next to EOEngine.framework
+    set_target_properties(eoengine PROPERTIES BUILD_RPATH "@loader_path/..")
+else()
+    # ponytail: core's dylibs are found at their build path (macOS development only)
+    set_target_properties(eoengine PROPERTIES BUILD_RPATH "${CORE_LIBS_DIR}")
+endif()

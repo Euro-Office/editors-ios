@@ -5,3 +5,4 @@ DerivedData/
 xcuserdata/
 .build/
 .swiftpm/
+Engine/Tests/EditorsEngineTests/TestData/
