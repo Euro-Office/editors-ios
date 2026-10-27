@@ -103,6 +103,27 @@ final class EditorSessionTests: XCTestCase {
         XCTAssertEqual([.bullets: 2, .numbers: -1, .multilevel: -1], try session.listPresets())
     }
 
+    // Replies of eo-render on editors-engine's tests/documents/utf8.txt, "aus" selected
+    func testSystemTextInput() throws {
+        reply = #"{"id":"663","text":"Grüße aus Köln ✓","start":6,"end":9}"#
+        XCTAssertEqual(TextContext(id: "663", text: "Grüße aus Köln ✓", start: 6, end: 9), try session.textContext())
+        reply = #"{"page":0,"x1":42.7020263671875,"y1":20.33761935763889,"x2":42.7020263671875,"y2":24.33393012152778}"#
+        XCTAssertEqual(Cursor(page: 0, x1: 42.7020263671875, y1: 20.33761935763889, x2: 42.7020263671875, y2: 24.33393012152778), try session.caretRect(at: 6))
+        reply = #"[{"page":0,"points":[42.7020263671875,20,49.05303955078125,20,49.05303955078125,24.33393012152778,42.7020263671875,24.33393012152778]}]"#
+        XCTAssertEqual([SelectionArea(page: 0, points: [42.7020263671875, 20, 49.05303955078125, 20, 49.05303955078125, 24.33393012152778, 42.7020263671875, 24.33393012152778])],
+                       try session.selectionRects(start: 6, end: 9))
+        reply = "null"
+        XCTAssertNil(try session.textContext())
+        XCTAssertNil(try session.caretRect(at: 0))
+        _ = try session.setTextSelection(start: 6, end: 9)
+        _ = try session.replaceText(start: 6, end: 9, with: "\"aus\"")
+        XCTAssertEqual([
+            "eoEngine.getTextContext()", "eoEngine.getCaretRect(6)", "eoEngine.getSelectionRects(6, 9)",
+            "eoEngine.getTextContext()", "eoEngine.getCaretRect(0)",
+            command("eoEngine.setTextSelection(6, 9)"), command(#"eoEngine.replaceText(6, 9, "\"aus\"")"#)
+        ], scripts)
+    }
+
     func testQuotesAsAndroidsJsonObject() {
         XCTAssertEqual(#""a\"b\\c\/d""#, JSON.quote(#"a"b\c/d"#))
         XCTAssertEqual(#""\t\b\n\r\f\u0001\u001f""#, JSON.quote("\t\u{08}\n\r\u{0C}\u{01}\u{1F}"))

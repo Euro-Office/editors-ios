@@ -18,6 +18,15 @@ public struct SelectionArea: Equatable, Decodable {
     public var points: [Double]
 }
 
+/// The paragraph at the cursor for the system's text input: its text and the selection
+/// (`start` <= `end`, the cursor if equal) as UTF-16 offsets into it. `id` changes with the paragraph.
+public struct TextContext: Equatable, Decodable {
+    public var id: String
+    public var text: String
+    public var start: Int
+    public var end: Int
+}
+
 /// A selected picture or shape: its frame (four corners, clockwise from the top left, in page
 /// millimeters), where its rotation handle is (nil if it can't rotate) and whether it can be
 /// moved and resized. While it is dragged (`tracking`), the frame is where it would go.
