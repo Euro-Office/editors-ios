@@ -728,7 +728,7 @@ public final class EditorSession {
         return try JSON.decode([TextBlock].self, json.isEmpty ? "[]" : json)
     }
 
-    // MARK: - Co-editing through a Document Server (see CoEditingConnection)
+    // MARK: - Co-editing through a Document Server (see CoEditingSession)
 
     /// Joins the session of an editor configuration (JSON: document, editorConfig, token, ...).
     public func coOpen(_ config: String) throws -> EditorState { try command("eoEngine.coOpen(\(JSON.quote(config)))") }

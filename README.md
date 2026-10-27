@@ -25,6 +25,34 @@ The runtime directory holds core's libraries, x2t, `DoctRenderer.config`, sdkjs 
 
 Not yet (M2b): the keyboard doesn't see the document's text, so autocorrection, capitalization, predictions and the space bar's cursor are off, and there are no system selection handles or loupe (`UITextInteraction` needs a text model, e.g. the text around the cursor from the engine). Spreadsheets and PDFs stay read-only. All engine calls run on one thread with a 16 MB stack (`EngineThread`). The app bundles the runtime as `Runtime/` (DoctRenderer.config, sdkjs, empty, fonts).
 
+## Co-editing
+
+`CoEditingSession` (EditorsKit) joins a Document Server's session as editors-android's `startCoEditing` does: sdkjs' co-authoring client in the engine talks through `SocketIOClient`, a socket.io v4 client on `URLSessionWebSocketTask` (websocket transport only, no dependency). The server's events go to the engine in their order (`coReceive`), sdkjs' timers run every 100 ms (`coTick`) and what sdkjs sends goes out after each command (`coTakeOutbox`). The Document Server saves the document into the integration, so the editor saves nothing.
+
+```swift
+let coEditing = CoEditingSession(config: json, session: session, engine: EngineThread.shared.async,
+                                 directory: caches) { state, reloaded in /* on the engine's thread */ }
+coEditing?.start()
+coEditing?.sendOutbox()   // optional, on the engine's thread after the editor's own commands
+await coEditing?.leave()  // sends the changes not sent yet (5 s at most), then closes
+```
+
+The connection, participants and others' cursors are in `EditorState.coEditing`; `reloaded` means the engine started again on the server's version (read the pages and set translations and languages again).
+
+The protocol, as sdkjs and the Document Server use it:
+- socket: `<documentServerUrl>/doc/<document.key>/c/?<sdkjs' query>&EIO=4&transport=websocket`; the socket.io connect packet carries sdkjs' `{token, session}` (the configuration's JWT, later the session's token), at each reconnection too
+- events: `message` both ways, nothing else; no acks, no binary
+- the server's `documentOpen` message has the converted document's URL (`Editor.bin`, PDFs `origin.pdf`): it is downloaded before the message goes to the engine (`coSetFile`); pictures sdkjs asks for (`fetch`) go into the engine's images directory
+- reconnecting with sdkjs' settings (15 attempts, 0.5 to 10 s); a refused connect (`44` with data, e.g. an expired token) isn't retried and sdkjs ends the session; after `reconnect_failed` sdkjs only lets one view
+
+Not yet: uploading pictures to insert (`coUploadInfo`, `POST <documentServerUrl>/upload/<documentId>` with `Authorization: Bearer <token>`, `coAddUrls`), and EditorsUI using the session.
+
+To try it against a real server (Nextcloud with the eurooffice app and a Document Server):
+- the file id: PROPFIND `oc:fileid` of the file
+- the editor configuration: `GET <nextcloud>/ocs/v2.php/apps/eurooffice/api/v1/config/<fileId>?format=json` with `OCS-APIRequest: true`, `Accept: application/json` and the user's app password (basic auth); `ocs.data` is the JSON for `CoEditingSession(config:)` (documentServerUrl, document with key and url, editorConfig, token signed with the Document Server's JWT secret)
+- the engine opens a local copy of the file first (docbuilder needs a file of its type); `coOpen` then loads the session's version
+- check: the participants in `EditorState.coEditing`, and edits going both ways with the web editor open on the same file. editors-engine's `tools/coedit/check.mjs` does the same with the engine on a host.
+
 ## Runtime on the device
 
 The app bundle is read-only, so the app makes a runtime folder in its container: links to the bundle's `DoctRenderer.config`, `sdkjs` and `empty`, and the font index, which `EOEngine.generateFontIndex(fontDirectories:into:)` writes from the bundled fonts and the system's. The index holds absolute paths, so it can't be prebuilt, and it is made again when the app's location changes (each install and update). The simulator can read the Mac's files and hides such path bugs: check on a device.
