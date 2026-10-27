@@ -35,10 +35,14 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             if editing { becomeFirstResponder() } else { resignFirstResponder() }
             updateUndo()
             updateOverlays()
+            spellCheck(editing)
         }
     }
     let engineUndoManager = EngineUndoManager()
-    let editMenu = UIEditMenuInteraction(delegate: nil)
+    private(set) lazy var editMenu = UIEditMenuInteraction(delegate: self)
+    // See PageCanvasView+Spelling
+    var spellChecker: SpellChecker?
+    var checkingSpelling = false
     private var layingOut = false
 
     private let caretLayer = CAShapeLayer()
@@ -188,6 +192,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             layingOut = true
             run({ try $0.tick(50) }, then: { [weak self] _ in self?.layingOut = false })
         }
+        checkSpelling(state)
         onState?(state, edited)
     }
 

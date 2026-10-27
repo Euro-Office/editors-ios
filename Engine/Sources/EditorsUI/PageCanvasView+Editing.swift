@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 
 /// Editing as in Pages: a tap places the cursor (and shows the edit menu when it is on the
 /// cursor), a double tap selects a word, a long press and drag selects from where it started,
-/// Shift-tap extends the selection. Keys and the edit menu's commands go to the engine.
+/// Shift-tap extends the selection, a tap on a misspelled word shows its suggestions. Keys and
+/// the edit menu's commands go to the engine.
 extension PageCanvasView {
 
     func addGestures() {
@@ -31,10 +32,15 @@ extension PageCanvasView {
         let extend = recognizer.modifierFlags.contains(.shift)
         endComposition()
         becomeFirstResponder()
+        let spellChecker = spellChecker
         run({ session in
             _ = try session.touch(.down, page: target.page, xMm: target.xMm, yMm: target.yMm, extend: extend)
-            return try session.touch(.up, page: target.page, xMm: target.xMm, yMm: target.yMm, extend: extend)
-        }, then: { [weak self] _ in if onCaret { self?.showEditMenu(at: point) } })
+            let state = try session.touch(.up, page: target.page, xMm: target.xMm, yMm: target.yMm, extend: extend)
+            return try Self.withSuggestions(state, session, spellChecker)
+        }, then: { [weak self] state in
+            // On a misspelled word: its suggestions
+            if onCaret || state.spelling?.word != nil { self?.showEditMenu(at: point) }
+        })
     }
 
     @objc private func doubleTapped(_ recognizer: UITapGestureRecognizer) {
