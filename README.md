@@ -21,7 +21,9 @@ cd Engine && EO_RUNTIME_DIR=<runtime> swift test
 
 The runtime directory holds core's libraries, x2t, `DoctRenderer.config`, sdkjs and the fonts. On macOS the framework finds core's libraries at `CORE_LIBS_MAC` (its rpath); an app embeds them instead.
 
-`EditorsUI` (iOS) is the editor's UI: `EditorViewController(fileURL:)` shows a document read-only, its pages in a `UIScrollView` drawn by `CATiledLayer`s (512 px tiles, up to 4x zoom). All engine calls run on one thread with a 16 MB stack (`EngineThread`). The app bundles the runtime as `Runtime/` (DoctRenderer.config, sdkjs, empty, fonts).
+`EditorsUI` (iOS) is the editor's UI: `EditorViewController(fileURL:)` shows a document, its pages in a `UIScrollView` drawn by `CATiledLayer`s (512 px tiles, up to 4x zoom; after an edit only the engine's `dirtyPages` are drawn again, over a picture of their old tiles). Edit edits text in documents and presentations: a tap places the cursor, a double tap selects a word, a long press and drag selects; the keyboard goes through `UITextInput` (marked text as the engine's composing text), keys through `UIKeyCommand`, cut/copy/paste through `UIEditMenuInteraction` and the pasteboard (plain text and sdkjs' own format), undo through the responder's `UndoManager` (the engine's history). The app saves: `onChange`, `save(to:)`, `onClose` and `close()` fit `UIDocument`.
+
+Not yet (M2b): the keyboard doesn't see the document's text, so autocorrection, capitalization, predictions and the space bar's cursor are off, and there are no system selection handles or loupe (`UITextInteraction` needs a text model, e.g. the text around the cursor from the engine). Spreadsheets and PDFs stay read-only. All engine calls run on one thread with a 16 MB stack (`EngineThread`). The app bundles the runtime as `Runtime/` (DoctRenderer.config, sdkjs, empty, fonts).
 
 ## Runtime on the device
 
