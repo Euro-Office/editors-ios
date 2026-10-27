@@ -728,6 +728,35 @@ public final class EditorSession {
         return try JSON.decode([TextBlock].self, json.isEmpty ? "[]" : json)
     }
 
+    // MARK: - System text input (UITextInput): offsets are UTF-16 units in `textContext().text`
+
+    /// The paragraph at the cursor (documents, text in presentations' shapes), nil without a text cursor.
+    public func textContext() throws -> TextContext? {
+        let json = execute("eoEngine.getTextContext()")
+        return json == "null" ? nil : try JSON.decode(TextContext.self, json)
+    }
+
+    /// The cursor line before the character at `offset`, as `EditorState.cursor`.
+    public func caretRect(at offset: Int) throws -> Cursor? {
+        let json = execute("eoEngine.getCaretRect(\(offset))")
+        return json == "null" ? nil : try JSON.decode(Cursor.self, json)
+    }
+
+    /// The areas of the text from `start` to `end`, as `EditorState.selection`; it isn't selected.
+    public func selectionRects(start: Int, end: Int) throws -> [SelectionArea] {
+        try JSON.decode([SelectionArea].self, execute("eoEngine.getSelectionRects(\(start), \(end))"))
+    }
+
+    /// Places the cursor (`start` == `end`) or selects the text from `start` to `end`.
+    public func setTextSelection(start: Int, end: Int) throws -> EditorState {
+        try command("eoEngine.setTextSelection(\(start), \(end))")
+    }
+
+    /// Replaces the text from `start` to `end` as typing over it does (autocorrection).
+    public func replaceText(start: Int, end: Int, with text: String) throws -> EditorState {
+        try command("eoEngine.replaceText(\(start), \(end), \(JSON.quote(text)))")
+    }
+
     // MARK: - Co-editing through a Document Server (see CoEditingSession)
 
     /// Joins the session of an editor configuration (JSON: document, editorConfig, token, ...).
