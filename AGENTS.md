@@ -1,6 +1,6 @@
 ## What this repo is
 
-editors-ios will contain the native editors of the Euro-Office iOS app: the engine's binding, the editor UI and iOS resources. The engine is [editors-engine](https://github.com/Euro-Office/editors-engine), shared with the Android app ([editors-android](https://github.com/Euro-Office/editors-android)). It is a submodule of [MobileEditors](https://github.com/Euro-Office/MobileEditors). So far: `EditorsKit` (the engine's commands and state in Swift) and the engine's binding in `Engine/`; see README.md for building it and the open questions.
+editors-ios will contain the native editors of the Euro-Office iOS app: the engine's binding, the editor UI and iOS resources. The engine is [editors-engine](https://github.com/Euro-Office/editors-engine), shared with the Android app ([editors-android](https://github.com/Euro-Office/editors-android)). It is a submodule of [MobileEditors](https://github.com/Euro-Office/MobileEditors). So far: `EditorsKit` (the engine's commands and state in Swift), the engine's binding in `Engine/` and `EditorsUI` there (the read-only viewer, `EditorViewController(fileURL:)`, used by [documents-app-ios](https://github.com/Euro-Office/documents-app-ios)); see README.md for building it and the open questions.
 
 ## What belongs here
 
