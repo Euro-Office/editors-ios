@@ -1,10 +1,10 @@
 # editors-ios
 
-Native document, spreadsheet, presentation and PDF editors for the Euro-Office iOS app. Not started yet: this repository holds the iOS-specific parts once work on them begins.
+Native document, spreadsheet, presentation and PDF editors for the Euro-Office iOS app (in progress).
 
 The editors share their engine with the Android app: [editors-engine](https://github.com/Euro-Office/editors-engine) runs current sdkjs in core's doctrenderer and draws pages with core's graphics engine. This repository will hold what is iOS's own:
 
-- the engine's binding (Objective-C++ or Swift's C++ interoperability), which adds its sources to editors-engine's `eoengine` CMake target, as editors-android's JNI binding does;
+- the engine's Objective-C++ binding, which adds its sources to editors-engine's `eoengine` CMake target, as editors-android's JNI binding does;
 - the editor UI (Swift);
 - iOS resources and translations.
 
@@ -21,8 +21,34 @@ cd Engine && EO_RUNTIME_DIR=<runtime> swift test
 
 The runtime directory holds core's libraries, x2t, `DoctRenderer.config`, sdkjs and the fonts. On macOS the framework finds core's libraries at `CORE_LIBS_MAC` (its rpath); an app embeds them instead.
 
-## Open questions
+## Runtime on the device
 
-- **core for iOS:** core has to be built for iOS (arm64 devices and simulators), like `core-android` for Android.
-- **JavaScript engine:** iOS doesn't allow V8's JIT in apps; core's doctrenderer can use JavaScriptCore instead, which editors-engine has to be checked with.
-- **App shell:** which iOS app hosts the editors (file manager, accounts, Nextcloud).
+The app bundle is read-only, so the app makes a runtime folder in its container: links to the bundle's `DoctRenderer.config`, `sdkjs` and `empty`, and the font index, which `EOEngine.generateFontIndex(fontDirectories:into:)` writes from the bundled fonts and the system's. The index holds absolute paths, so it can't be prebuilt, and it is made again when the app's location changes (each install and update). The simulator can read the Mac's files and hides such path bugs: check on a device.
+
+## Performance
+
+JavaScriptCore runs without JIT in apps. Measured on an iPhone 13 (iOS 27.2) with document-templates' `sample.docx` (2026-10):
+
+| Step | Time |
+|---|---|
+| font index (15 MB of fonts, once) | 0.9 s |
+| open: x2t, sdkjs and the document, layout | 1.2-1.7 s (x2t 0.08, sdkjs 0.8-1.2, layout 0.3-0.4) |
+| tap, typing a character | 10-15 ms, 1 ms |
+| tile 256x256, the whole page at 1190x1684 | 300 ms, 250-280 ms (before the fixes below) |
+| save docx | 0.6-0.9 s |
+
+The simulator is much slower and erratic (17-46 s to open): don't measure there.
+
+Done:
+- core's doctrenderer converted a metafile texture (EMF, WMF, SVG) to a PNG file on each draw, about 250 ms per tile; it converts it once now
+- tiles pass their area to sdkjs (`graphics.updatedRect`), so drawings outside it are skipped
+
+Tiles took 300 ms on macOS before, 20-30 ms after (a page of 256 px tiles matches the whole page as before).
+
+Next:
+- tiles: the rest of a tile's cost is sdkjs drawing the page's text, whatever the tile's size: use large tiles (a screen's width) and a low resolution level first
+- opening: load sdkjs while the document browser shows, and have the next editor's sdkjs ready after a document opens; show a cached picture of the first page until it is laid out; check whether a smaller sdkjs bundle parses faster
+- saving: only sdkjs' export has to run on the engine thread, x2t's conversion could run on another one
+- launch: make the font index once per app version in the background; merge core's frameworks (mergeable libraries) for fewer to load
+- memory: measure JavaScriptCore's heap and the tile cache, iOS ends apps that use too much
+- not V8: without JIT both engines only interpret, and V8's code cache would save at most part of sdkjs' 0.8-1.2 s
