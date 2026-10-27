@@ -190,12 +190,19 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         self.state = state
         updateUndo()
         updateOverlays()
-        if state.layoutPending && !layingOut {
-            layingOut = true
-            run({ try $0.tick(50) }, then: { [weak self] _ in self?.layingOut = false })
-        }
+        if state.layoutPending { layOutMore() }
         checkSpelling(state)
         onState?(state, edited)
+    }
+
+    /// Lays out the rest of the document in steps, so that commands can run between them
+    private func layOutMore() {
+        guard !layingOut else { return }
+        layingOut = true
+        run({ try $0.tick(50) }, then: { [weak self] state in
+            self?.layingOut = false
+            if state.layoutPending { self?.layOutMore() }
+        })
     }
 
     private func updateUndo() {
