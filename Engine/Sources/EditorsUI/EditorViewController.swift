@@ -135,6 +135,8 @@ public final class EditorViewController: UIViewController {
         ])
         canvas.onState = { [weak self] state, edited in self?.update(state, edited: edited) }
         self.canvas = canvas
+        // The bars' blur follows the canvas, which isn't the root view
+        setContentScrollView(canvas)
         canvas.apply(state)
 
         // Spreadsheets and PDFs are edited in later versions
