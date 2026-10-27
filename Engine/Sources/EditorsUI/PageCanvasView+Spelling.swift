@@ -60,19 +60,29 @@ extension PageCanvasView: UIEditMenuInteractionDelegate {
     }
 }
 
-/// UITextChecker on the engine's thread.
-// ponytail: UIKit marks UITextChecker main-thread only, but it only reads the system's word lists;
-// answer on the main thread (asynchronously, the engine waits for no one) if that ever crashes
+/// UITextChecker for the engine's thread. UITextChecker is main-thread only, so each word is checked
+/// there; this can't deadlock, as the main thread never waits for the engine's thread.
 private final class TextChecker: @unchecked Sendable {
-    private lazy var checker = UITextChecker()
+    @MainActor private lazy var checker = UITextChecker()
 
     func isCorrect(_ word: String, _ language: String) -> Bool {
-        checker.rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: (word as NSString).length),
-                                      startingAt: 0, wrap: false, language: language).location == NSNotFound
+        onMain { checker in
+            checker.rangeOfMisspelledWord(in: word, range: NSRange(location: 0, length: (word as NSString).length),
+                                          startingAt: 0, wrap: false, language: language).location == NSNotFound
+        }
     }
 
     func guesses(_ word: String, _ language: String) -> [String] {
-        checker.guesses(forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word, language: language) ?? []
+        onMain { checker in
+            checker.guesses(forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word, language: language) ?? []
+        }
+    }
+
+    private func onMain<T>(_ body: @MainActor (UITextChecker) -> T) -> T {
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated { body(checker) }
+        }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated { body(checker) } }
     }
 }
 #endif
