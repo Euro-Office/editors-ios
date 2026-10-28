@@ -27,11 +27,19 @@ public struct TextContext: Equatable, Decodable {
     public var end: Int
 }
 
+/// What a selected drawing is; pictures include OLE objects, shapes connectors, tables are
+/// presentations' (in documents the cursor is in them).
+public enum DrawingKind: String, Equatable {
+    case picture, shape, chart, table, group, smartArt, other
+}
+
 /// A selected picture or shape: its frame (four corners, clockwise from the top left, in page
-/// millimeters), where its rotation handle is (nil if it can't rotate) and whether it can be
-/// moved and resized. While it is dragged (`tracking`), the frame is where it would go.
+/// millimeters), what it is (nil while it is dragged), where its rotation handle is (nil if it
+/// can't rotate) and whether it can be moved and resized. While it is dragged (`tracking`), the
+/// frame is where it would go.
 public struct DrawingFrame: Equatable, Decodable {
     public var page: Int
+    public var kind: DrawingKind?
     public var points: [Double]
     public var rotateHandle: [Double]?
     public var canMove: Bool
@@ -42,6 +50,7 @@ public struct DrawingFrame: Equatable, Decodable {
         let json = try decoder.object()
         page = try json.get("page")
         points = try json.get("points")
+        kind = json.opt("kind").map { DrawingKind(rawValue: $0) ?? .other }
         rotateHandle = try json.object("rotate")
         canMove = json.opt("canMove", true)
         canResize = json.opt("canResize", true)
@@ -205,6 +214,8 @@ public struct TextFormat: Equatable, Decodable {
     public var smallCaps = false
     /// Text documents: the paragraph's background color ("RRGGBB", "" for none).
     public var shading = ""
+    /// Documents and presentations: the table at the cursor or selected.
+    public var table: TableFormat?
     /// As the toolbar has them (`ToolbarState`; not in the engine's format).
     public var bold = false
     public var italic = false
@@ -233,6 +244,40 @@ public struct TextFormat: Equatable, Decodable {
         caps = json.opt("Caps", false)
         smallCaps = json.opt("SmallCaps", false)
         shading = json.opt("Shading", "")
+        table = try json.object("Table")
+    }
+}
+
+/// The table at the cursor or selected: its style (an id of `EditorSession.previews` "tableStyles",
+/// "" for none), the selected cells' fill ("RRGGBB", "" for none, nil when they differ) and borders.
+public struct TableFormat: Equatable, Decodable {
+    public var style: String
+    public var cellFill: String?
+    public var borders: [TableBorderSide: TableBorder]
+
+    public init(from decoder: Decoder) throws {
+        let json = try decoder.object()
+        style = json.opt("Style", "")
+        cellFill = json.opt("CellFill")
+        let sides = try json.object("Borders") as [String: TableBorder?]? ?? [:]
+        borders = Dictionary(uniqueKeysWithValues: TableBorderSide.allCases.compactMap { side in
+            sides[side.rawValue].flatMap { $0 }.map { (side, $0) }
+        })
+    }
+}
+
+/// The table borders of the state; a missing one is none or differs between the cells.
+public enum TableBorderSide: String, CaseIterable {
+    case left = "Left", top = "Top", right = "Right", bottom = "Bottom", insideH = "InsideH", insideV = "InsideV"
+}
+
+/// A table border: "RRGGBB", its width in mm.
+public struct TableBorder: Equatable, Decodable {
+    public var color: String, widthMm: Double
+
+    public init(from decoder: Decoder) throws {
+        let json = try decoder.object()
+        color = json.opt("Color", ""); widthMm = json.opt("Width", 0.0)
     }
 }
 

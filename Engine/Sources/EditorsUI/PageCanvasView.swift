@@ -25,11 +25,18 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     private var pageSizes: [CGSize]
     private var laidOutWidth: CGFloat = 0
     private var laidOutHeight: CGFloat = 0
+    /// Presentations: the height the slide fits into
+    private var fitHeight: CGFloat = 0
     /// Points per millimeter at zoom 1
     private var scale: CGFloat = 1
     /// Presentations: only this slide shows, the others lie hidden in its place (see SlidesController)
     var shownPage: Int? {
-        didSet { if shownPage != oldValue { layoutPages() } }
+        didSet {
+            guard shownPage != oldValue else { return }
+            // Slides fit the height too
+            if (oldValue == nil) != (shownPage == nil) { laidOutWidth = 0; setNeedsLayout() }
+            layoutPages()
+        }
     }
 
     /// Called with each state the engine returns; `edited` if the command changed the document.
@@ -134,12 +141,18 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     override func layoutSubviews() {
         super.layoutSubviews()
         let width = bounds.width - safeAreaInsets.left - safeAreaInsets.right
-        if width > 0, width != laidOutWidth {
+        // A slide fits the space left (in landscape too), but not the smaller one beside the keyboard
+        let height = shownPage == nil ? 0 : isFirstResponder && fitHeight > 0 ? fitHeight : bounds.height - safeAreaInsets.top - safeAreaInsets.bottom
+        if width > 0, width != laidOutWidth || height != fitHeight {
             laidOutWidth = width
-            // ponytail: a new width (rotation, split view) resets the zoom, keep the position when it bothers
+            fitHeight = height
+            // ponytail: a new size (rotation, split view) resets the zoom, keep the position when it bothers
             zoomScale = 1
             let widestMm = pageSizes.map(\.width).max() ?? 1
             scale = max((width - 2 * Self.gap) / widestMm, minimumScale)
+            if height > 2 * Self.gap, let tallestMm = pageSizes.map(\.height).max(), tallestMm > 0 {
+                scale = min(scale, (height - 2 * Self.gap) / tallestMm)
+            }
             layoutPages()
         }
         if shownPage != nil { centerSlide() }

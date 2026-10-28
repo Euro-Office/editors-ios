@@ -35,6 +35,8 @@ final class SlideshowViewController: UIViewController {
     private var images: [Int: UIImage] = [:]
     private var imagesSize = CGSize.zero
     private var presenterOn = false
+    /// After the slideshow ended
+    var onEnd: (() -> Void)?
 
     private var external: SlideStageView? { SlideshowSceneDelegate.stage }
 
@@ -129,6 +131,11 @@ final class SlideshowViewController: UIViewController {
         clock?.invalidate()
         advance?.cancel()
         external?.show(nil, transition: nil)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed { onEnd?() }
     }
 
     override func viewDidLayoutSubviews() {

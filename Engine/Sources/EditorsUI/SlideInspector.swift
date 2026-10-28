@@ -13,8 +13,8 @@ private struct SlideSettings {
     var wide = true
 }
 
-/// The format inspector's slide tab, as Keynote's: layout, background, transition, how the
-/// slideshow goes on, skipping, the slides' size and the presenter notes.
+/// The format inspector's slide tab, as Keynote's: layout, the design of all slides, background,
+/// transition, how the slideshow goes on, skipping, the slides' size and the presenter notes.
 struct SlidePanel: View {
     let model: InspectorModel
     @State private var settings = SlideSettings()
@@ -45,6 +45,13 @@ struct SlidePanel: View {
                     LabeledContent(String(localized: "Layout"), value: slide?.layout ?? "")
                 }
                 .accessibilityIdentifier("inspector.slide.layout")
+                NavigationLink(String(localized: "Theme")) {
+                    PreviewGrid(model: model, kind: "themes", title: String(localized: "Theme"), width: 140) { id in
+                        guard let index = Int(id) else { return }
+                        model.run { try $0.setTheme(index) }
+                    }
+                }
+                .accessibilityIdentifier("inspector.slide.theme")
                 Toggle(String(localized: "Skip Slide"), isOn: Binding(get: { slide?.hidden ?? false }, set: { hide in
                     model.run { try $0.hideSlide(hide) }
                 }))
@@ -122,6 +129,10 @@ struct SlidePanel: View {
                         .lineLimit(1)
                 }
                 .accessibilityIdentifier("inspector.slide.notes")
+                if let showNotes = model.showNotes {
+                    Toggle(String(localized: "Notes Below Slide"), isOn: Binding(get: { model.notesShown }, set: showNotes))
+                        .accessibilityIdentifier("inspector.slide.showNotes")
+                }
             }
         }
         .task(id: model.state) { await load() }

@@ -57,6 +57,24 @@ final class EditorInspector: NSObject, UIAdaptivePresentationControllerDelegate,
             guard let session = self?.canvas?.session else { return read(nil) }
             EngineThread.shared.async { read(session) }
         }
+        model.previews = { [weak self] kind, width, done in
+            guard let self, let canvas else { return done([]) }
+            let scale = editor.traitCollection.displayScale
+            EngineThread.shared.async { [document = canvas.document, session = canvas.session] in
+                // The designs are converted once, on the first use
+                if kind == "themes" { _ = document.prepareThemes() }
+                let previews = (try? session.previews(kind)) ?? []
+                // Drawn right after listing them: they are the engine's pages -1, -2, ...
+                let items = previews.enumerated().map { index, preview in
+                    let aspect = preview.widthMm > 0 && preview.heightMm > 0 ? preview.heightMm / preview.widthMm : 0.75
+                    let pixelWidth = Int(width * scale), pixelHeight = Int((width * scale * aspect).rounded())
+                    let image = render(document, page: -1 - index, pageWidth: pixelWidth, pageHeight: pixelHeight,
+                                       x: 0, y: 0, width: pixelWidth, height: pixelHeight, kind: kind)
+                    return PreviewImage(preview: preview, image: image.map { UIImage(cgImage: $0, scale: scale, orientation: .up) })
+                }
+                DispatchQueue.main.async { done(items) }
+            }
+        }
     }
 
     func attach(_ canvas: PageCanvasView) {

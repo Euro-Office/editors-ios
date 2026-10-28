@@ -3,17 +3,20 @@
 
 import Foundation
 
-/// What is selected, for the format inspector's tabs: text (the cursor too), text in a table,
-/// a chart, or other pictures and shapes.
+/// What is selected, for the format inspector's tabs: text (the cursor too), a table or text in
+/// one, a chart, pictures, or shapes (also groups, SmartArt and mixed selections).
 public enum SelectionKind: Equatable {
-    case text, table, chart, drawing
+    case text, table, chart, picture, shape
 }
 
 extension EditorState {
-    /// Selected drawings come before the table they may be in.
+    /// Selected drawings come before the table they may be in; a presentation's table is a drawing.
     public var selectionKind: SelectionKind {
-        if !drawings.isEmpty { return chart == nil ? .drawing : .chart }
-        return structure?.inTable == true ? .table : .text
+        if drawings.isEmpty { return structure?.inTable == true || format.table != nil ? .table : .text }
+        let kinds = Set(drawings.compactMap(\.kind))
+        if kinds == [.table] { return .table }
+        if chart != nil || kinds == [.chart] { return .chart }
+        return kinds == [.picture] ? .picture : .shape
     }
 }
 

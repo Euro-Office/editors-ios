@@ -235,7 +235,7 @@ public final class EditorViewController: UIDocumentViewController {
         // What a kind adds: the sheet's formula bar, headers and tabs, the slide navigator, the PDF's
         // tools; the navigator or the PDF's thumbnails are at the leading edge
         sheetEditor = state.sheet != nil ? SheetEditor(editor: self, canvas: canvas, model: inspector.model) : nil
-        slides = state.currentPage >= 0 ? SlidesController(editor: self, canvas: canvas) : nil
+        slides = state.currentPage >= 0 ? SlidesController(editor: self, canvas: canvas, model: inspector.model) : nil
         pdfTools = state.pdf != nil ? PdfTools(editor: self) : nil
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
