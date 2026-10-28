@@ -836,6 +836,17 @@ public struct PdfState: Equatable, Decodable {
     }
 }
 
+/// sdkjs' types of PDF annotations (AscPDF.ANNOTATIONS_TYPES), as in `PdfState.annotation`.
+public enum PdfAnnotationType {
+    public static let note = 0, freeText = 2, highlight = 8, ink = 14
+}
+
+/// A combo box being filled (`EditorSession.pdfChoiceField`): its options, its rectangle on
+/// `page` in mm from the top left as left, top, right, bottom.
+public struct PdfChoiceField: Equatable, Decodable {
+    public var id: String, page: Int, options: [String], rect: [Double]
+}
+
 /// A place in the document to show: a link or an entry of the contents was followed.
 public struct Place: Equatable, Decodable {
     public var page: Int, yMm: Double

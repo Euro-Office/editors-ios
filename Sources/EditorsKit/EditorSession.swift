@@ -418,8 +418,11 @@ public final class EditorSession {
         try command("eoEngine.markup(\(JSON.quote(kind.rawValue)), \(JSON.quote(color)))")
     }
 
-    /// Freehand drawing (touches draw) with a pen of the color as "RRGGBB" and the width, until `stopInk`.
-    public func startInk(color: String, widthMm: Double) throws -> EditorState { try command("eoEngine.startInk(\(JSON.quote(color)), \(widthMm))") }
+    /// Freehand drawing (touches draw) with a pen of the color as "RRGGBB", the width and the
+    /// opacity (0-1, a marker below 1), until `stopInk`.
+    public func startInk(color: String, widthMm: Double, opacity: Double = 1) throws -> EditorState {
+        try command("eoEngine.startInk(\(JSON.quote(color)), \(widthMm), \(opacity))")
+    }
 
     public func stopInk() throws -> EditorState { try command("eoEngine.stopInk()") }
 
@@ -453,6 +456,38 @@ public final class EditorSession {
     ) throws -> EditorState {
         try command("eoEngine.placeImage(\(JSON.quote(name)), \(width), \(height), \(page), \(xMm), \(yMm), \(widthMm), \(heightMm))")
     }
+
+    // MARK: - PDFs: sdkjs' API directly, until pdf.js has these commands (move them there)
+
+    /// Fields are filled, not designed: sdkjs' PDF editor edits the fields themselves (and draws
+    /// their names) while it can edit (`canEdit`). Annotations can still be added.
+    public func setPdfFormFilling() throws -> EditorState {
+        try command("Asc.editor.asc_setRestriction(Asc.c_oAscRestrictionType.OnlyForms); Asc.editor.DocumentRenderer.onUpdatePages()")
+    }
+
+    /// The combo box being filled (its options to choose from), nil if none is.
+    public func pdfChoiceField() -> PdfChoiceField? {
+        try? JSON.decode(PdfChoiceField.self, execute("""
+            (function () {
+                var field = Asc.editor.getPDFDoc().activeForm;
+                if (!field || field.GetType() !== AscPDF.FIELD_TYPES.combobox || field.IsReadOnly()) return "null";
+                var rect = field.GetRect(), mm = 25.4 / 72;
+                return JSON.stringify({ "id": String(field.GetId()), "page": field.GetPage(), "options": field.GetOptions().map(function (option) {
+                    return Array.isArray(option) ? String(option[0]) : String(option);
+                }), "rect": [rect[0] * mm, rect[1] * mm, rect[2] * mm, rect[3] * mm] });
+            })()
+            """))
+    }
+
+    /// Chooses the option at `index` in the combo box being filled.
+    public func selectPdfChoice(_ index: Int) throws -> EditorState {
+        try command("Asc.editor.asc_SelectPDFFormListItem(\"\(index)\"); Asc.editor.DocumentRenderer.onUpdatePages()")
+    }
+
+    /// Inserts a blank page at `index` (its size the one before's).
+    public func insertPdfPage(at index: Int) throws -> EditorState { try command("Asc.editor.asc_AddPage(\(index))") }
+
+    public func deletePdfPage(_ index: Int) throws -> EditorState { try command("Asc.editor.asc_RemovePage([\(index)])") }
 
     // MARK: - Charts (all editors)
 
@@ -730,9 +765,11 @@ public final class EditorSession {
 
     // MARK: - System text input (UITextInput): offsets are UTF-16 units in `textContext().text`
 
-    /// The paragraph at the cursor (documents, text in presentations' shapes), nil without a text cursor.
+    /// The paragraph at the cursor (documents, text in presentations' shapes), nil without a text
+    /// cursor and in PDFs. Not called where it is missing: a script that throws breaks the engine's
+    /// later scripts (JavaScriptCore).
     public func textContext() throws -> TextContext? {
-        let json = execute("eoEngine.getTextContext()")
+        let json = execute("eoEngine.getTextContext ? eoEngine.getTextContext() : 'null'")
         return json == "null" ? nil : try JSON.decode(TextContext.self, json)
     }
 

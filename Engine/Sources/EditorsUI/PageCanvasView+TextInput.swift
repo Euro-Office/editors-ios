@@ -69,8 +69,11 @@ extension PageCanvasView: UITextInput {
 
     /// Not while a picture or shape is selected without a cursor in its text: sdkjs would drop the
     /// first character and put the next ones next to it. Its keys (Delete, arrows) still work.
-    /// Slides only have text in their shapes.
-    var takesText: Bool { textContext != nil || state?.drawings.isEmpty != false && (state?.currentPage ?? -1) < 0 }
+    /// Slides only have text in their shapes, PDFs only with a cursor (in a field, a text box).
+    var takesText: Bool {
+        (textContext != nil || state?.drawings.isEmpty != false && (state?.currentPage ?? -1) < 0)
+            && (state?.pdf == nil || state?.cursor != nil)
+    }
 
     /// No keyboard while it can't type
     override var inputView: UIView? {
