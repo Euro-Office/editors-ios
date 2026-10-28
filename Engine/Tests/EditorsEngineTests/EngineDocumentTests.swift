@@ -63,6 +63,42 @@ final class EngineDocumentTests: XCTestCase {
         XCTAssertGreaterThan(try FileManager.default.attributesOfItem(atPath: saved.path)[.size] as? Int ?? 0, 0)
     }
 
+    /// The spreadsheet commands the sheet editor uses: selecting, entering a formula, sheets, saving
+    func testEditASpreadsheet() throws {
+        guard let runtime = ProcessInfo.processInfo.environment["EO_RUNTIME_DIR"] else { throw XCTSkip("EO_RUNTIME_DIR not set") }
+        let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../..")
+        guard let sample = ([ProcessInfo.processInfo.environment["EO_SAMPLE_XLSX"]] + [
+            "../document-templates/sample/sample.xlsx", "../MobileEditors/document-templates/sample/sample.xlsx"
+        ].map { repository.appendingPathComponent($0).standardized.path }).compactMap({ $0 }).first(where: { FileManager.default.fileExists(atPath: $0) })
+        else { throw XCTSkip("no sample.xlsx, set EO_SAMPLE_XLSX") }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+
+        XCTAssertTrue(EOEngine.initialize(runtimeDirectory: runtime))
+        let document = EODocument()
+        defer { document.close() }
+        XCTAssertEqual(0, document.open(path: sample, tempDirectory: temp.appendingPathComponent("open").path,
+                                        password: "", textEncoding: -1, textDelimiter: -1, language: "en"))
+        let session = EditorSession(document: document)
+        XCTAssertNotNil(try session.state().sheet?.geometry)
+        _ = try session.selectCells(c1: 0, r1: 40, c2: 0, r2: 40, enterText: nil)
+        // Entered into the active cell, then the next one is selected, as Return does
+        _ = try session.selectCells(c1: 0, r1: 41, c2: 0, r2: 41, enterText: "21")
+        var state = try session.selectCells(c1: 0, r1: 42, c2: 0, r2: 42, enterText: "=A41*2")
+        XCTAssertNil(state.error)
+        XCTAssertEqual("A43", state.sheet?.name)
+        state = try session.selectCells(c1: 0, r1: 41, c2: 0, r2: 41)
+        XCTAssertEqual("=A41*2", state.sheet?.text)
+        state = try session.addSheet("Budget")
+        XCTAssertEqual(["Sales report", "Budget"], state.sheet?.sheets.map(\.name))
+        state = try session.insertCells(.rows)
+        XCTAssertNil(state.error)
+
+        let saved = temp.appendingPathComponent("saved.xlsx")
+        XCTAssertEqual(0, document.save(to: saved.path, extension: "xlsx"))
+    }
+
     /// The tests' resources (TestData/ in SwiftPM's resource bundle), if they were copied
     private static func resources() -> URL? {
         let bundles = Bundle.allBundles.flatMap { bundle in
