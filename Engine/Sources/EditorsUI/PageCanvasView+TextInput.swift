@@ -12,8 +12,9 @@ import UIKit
 /// all of them are done; the keyboard hears of other changes (taps, keys, undo).
 ///
 /// Marked text (CJK input, dead keys) goes to the engine as composing text. Positions are UTF-16
-/// offsets in the paragraph, or points (`TextPoint`) where UITextInteraction's loupe and
-/// selection handles are: the engine places the cursor or selects there, also in other paragraphs.
+/// offsets in the paragraph, placed by the cursor lines of its offsets (`textGeometry`, fetched once
+/// the keyboard rests), or points (`TextPoint`) where the loupe and the selection handles are
+/// outside the paragraph: the engine places the cursor or selects there.
 extension PageCanvasView: UITextInput {
 
     // MARK: - The engine's paragraph
@@ -41,10 +42,12 @@ extension PageCanvasView: UITextInput {
             inputDelegate?.textDidChange(self)
             inputDelegate?.selectionDidChange(self)
         }
+        if needsGeometry { requestGeometry() }
         updateOverlays()
         updateSelectionDisplay(selectionChanged: !same)
         if takesText != showsKeyboard {
             showsKeyboard = takesText
+            showAssistantBar(showsKeyboard)
             reloadInputViews()
         }
     }
@@ -73,6 +76,14 @@ extension PageCanvasView: UITextInput {
     var takesText: Bool {
         (textContext != nil || state?.drawings.isEmpty != false && (state?.currentPage ?? -1) < 0)
             && (state?.pdf == nil || state?.cursor != nil)
+    }
+
+    /// The keyboard's suggestions and, on iPad, its shortcuts bar, which stays without the keyboard
+    private func showAssistantBar(_ show: Bool) {
+        let item = inputAssistantItem
+        if assistantGroups == nil { assistantGroups = (item.leadingBarButtonGroups, item.trailingBarButtonGroups) }
+        item.leadingBarButtonGroups = show ? assistantGroups?.leading ?? [] : []
+        item.trailingBarButtonGroups = show ? assistantGroups?.trailing ?? [] : []
     }
 
     /// No keyboard while it can't type
@@ -241,15 +252,58 @@ extension PageCanvasView: UITextInput {
 
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
 
-    // MARK: - Geometry: the engine's cursor and selection
+    // MARK: - Geometry: the cursor lines of the paragraph's offsets
 
-    // ponytail: offsets other than the selection's ends have no geometry of their own (the
-    // engine's getCaretRect and getSelectionRects would need the main thread to wait for it)
+    /// Offsets this many before and after the selection: the engine takes O(n) per offset
+    private static let geometrySpan = 300
 
-    /// Where a position is in the content view: its point, or an end of the engine's selection
+    private var geometry: TextGeometry? { textGeometry?.covers(textContext) == true ? textGeometry : nil }
+
+    /// Another paragraph, text or layout, or the selection near the end of the known offsets
+    private var needsGeometry: Bool {
+        guard editing, let context = textContext else { return false }
+        guard let geometry, state?.dirtyPages.isEmpty != false else { return true }
+        let margin = Self.geometrySpan / 3
+        return geometry.first > 0 && context.start - geometry.first < margin
+            || geometry.last < context.text.utf16.count && geometry.last - context.end < margin
+    }
+
+    /// Fetches the cursor lines once the keyboard rests (typing changes them), on the engine's
+    /// thread; the main thread answers from them without waiting
+    private func requestGeometry() {
+        geometryRequest += 1
+        let request = geometryRequest
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, request == geometryRequest, keyboardCommands == 0, let context = textContext else { return }
+            let offsets = Array(max(context.start - Self.geometrySpan, 0)...min(context.end + Self.geometrySpan, context.text.utf16.count))
+            EngineThread.shared.async { [weak self, session] in
+                guard let current = try? session.textContext(), current.id == context.id, current.text == context.text,
+                      let carets = try? session.caretRects(at: offsets), carets.count == offsets.count else { return }
+                let geometry = TextGeometry(id: context.id, text: context.text, first: offsets[0], carets: carets)
+                DispatchQueue.main.async {
+                    guard let self, request == self.geometryRequest else { return }
+                    self.textGeometry = geometry
+                    self.updateSelectionDisplay()
+                }
+            }
+        }
+    }
+
+    /// A cursor line's rectangle in this view
+    private func rect(of caret: Cursor) -> CGRect? {
+        guard let top = contentPoint(page: caret.page, caret.x1, caret.y1),
+              let bottom = contentPoint(page: caret.page, caret.x2, caret.y2) else { return nil }
+        return contentView.convert(CGRect(x: min(top.x, bottom.x), y: min(top.y, bottom.y),
+                                          width: abs(bottom.x - top.x), height: abs(bottom.y - top.y)), to: self)
+    }
+
+    /// Where a position is in the content view: its point, its cursor line, or an end of the engine's selection
     private func contentPoint(of position: UITextPosition) -> CGPoint? {
         if let point = position as? TextPoint { return point.point }
         guard let offset = (position as? TextOffset)?.offset else { return nil }
+        if let caret = geometry?.caret(at: offset), let rect = rect(of: caret) {
+            return contentView.convert(CGPoint(x: rect.midX, y: rect.midY), from: self)
+        }
         let areas = selectionAreas
         guard let first = areas.first, let last = areas.last else { return caretFrame.map { CGPoint(x: $0.midX, y: $0.midY) } }
         // Just inside the text, so that the engine finds it there
@@ -271,22 +325,50 @@ extension PageCanvasView: UITextInput {
     }
 
     func caretRect(for position: UITextPosition) -> CGRect {
-        if position is TextOffset, let caret = caretFrame { return contentView.convert(caret, to: self) }
+        if let offset = (position as? TextOffset)?.offset {
+            // The engine's cursor, unless the keyboard or a handle moved it and the engine is still to follow
+            if offset == selection.end, keyboardCommands == 0, let caret = caretFrame { return contentView.convert(caret, to: self) }
+            if let caret = geometry?.caret(at: offset), let rect = rect(of: caret) { return rect }
+            if let caret = caretFrame { return contentView.convert(caret, to: self) }
+        }
         guard let point = contentPoint(of: position), let line = caretFrame ?? selectionAreas.first else { return .zero }
         return contentView.convert(CGRect(x: point.x, y: point.y - line.height / 2, width: 0, height: line.height), to: self)
     }
 
     func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
         guard !range.isEmpty else { return [] }
-        let rects = selectionAreas.map { contentView.convert($0, to: self) }
+        var rects = selectionAreas.map { contentView.convert($0, to: self) }
+        // The engine's selection while it is the keyboard's: it may go on in other paragraphs
+        let engines = keyboardCommands == 0 && (range as? TextOffsetRange).map { ($0.from.offset, $0.to.offset) == selection } == true
+        if !engines, let range = range as? TextOffsetRange, let geometry {
+            let lines = geometry.lineBoxes(from: range.from.offset, to: range.to.offset).compactMap { box -> CGRect? in
+                guard let start = contentPoint(page: box.page, box.x1, box.y1), let end = contentPoint(page: box.page, box.x2, box.y2) else { return nil }
+                return contentView.convert(CGRect(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y), to: self)
+            }
+            if !lines.isEmpty { rects = lines }
+        }
         return rects.indices.map { SelectionRect(rects[$0], containsStart: $0 == 0, containsEnd: $0 == rects.count - 1) }
     }
 
-    func closestPosition(to point: CGPoint) -> UITextPosition? { TextPoint(contentView.convert(point, from: self)) }
+    /// An offset where the paragraph has lines, else the point
+    func closestPosition(to point: CGPoint) -> UITextPosition? {
+        let point = contentView.convert(point, from: self)
+        if let geometry, let target = target(at: point), let offset = geometry.offset(page: target.page, x: target.xMm, y: target.yMm) {
+            return TextOffset(offset)
+        }
+        return TextPoint(point)
+    }
 
-    func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { closestPosition(to: point) }
+    func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
+        guard let offset = (closestPosition(to: point) as? TextOffset)?.offset, let range = range as? TextOffsetRange else { return closestPosition(to: point) }
+        return TextOffset(min(max(offset, range.from.offset), range.to.offset))
+    }
 
-    func characterRange(at point: CGPoint) -> UITextRange? { nil }
+    func characterRange(at point: CGPoint) -> UITextRange? {
+        guard let offset = (closestPosition(to: point) as? TextOffset)?.offset, let text = textContext?.text as NSString?, text.length > 0 else { return nil }
+        let character = text.rangeOfComposedCharacterSequence(at: min(offset, text.length - 1))
+        return TextOffsetRange(character.location, character.location + character.length)
+    }
 }
 
 extension PageCanvasView: UITextInteractionDelegate {

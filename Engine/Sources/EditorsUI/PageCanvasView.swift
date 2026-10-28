@@ -72,6 +72,9 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
     // The keyboard's paragraph and marked text (see PageCanvasView+TextInput)
     var textContext: TextContext?
+    var textGeometry: TextGeometry?
+    var geometryRequest = 0
+    var assistantGroups: (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup])?
     var keyboardCommands = 0
     var markedRange: NSRange?
     weak var inputDelegate: UITextInputDelegate?
@@ -81,9 +84,13 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     let longPress = UILongPressGestureRecognizer()
     let noKeyboard = UIView()
     var showsKeyboard = true
-    // sdkjs replaces quotes and dashes itself, and the engine underlines misspelled words
+    // sdkjs replaces quotes and dashes itself, and the engine underlines misspelled words; no
+    // suggestions without the keyboard (see showAssistantBar)
     // ponytail: no inline predictions, they would need the marked text's attributes drawn
-    var autocorrectionType = UITextAutocorrectionType.default
+    var autocorrectionType: UITextAutocorrectionType {
+        get { showsKeyboard ? .default : .no }
+        set {}
+    }
     var autocapitalizationType = UITextAutocapitalizationType.sentences
     var spellCheckingType = UITextSpellCheckingType.no
     var smartQuotesType = UITextSmartQuotesType.no
@@ -280,7 +287,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         return (page, Double((point.x - frame.minX) / scale), Double((point.y - frame.minY) / scale))
     }
 
-    private func contentPoint(page: Int, _ xMm: Double, _ yMm: Double) -> CGPoint? {
+    func contentPoint(page: Int, _ xMm: Double, _ yMm: Double) -> CGPoint? {
         guard pageViews.indices.contains(page) else { return nil }
         let frame = pageViews[page].frame
         return CGPoint(x: frame.minX + CGFloat(xMm) * scale, y: frame.minY + CGFloat(yMm) * scale)
