@@ -35,6 +35,7 @@ public final class EditorViewController: UIDocumentViewController {
     private var sheetEditor: SheetEditor?
     private var slides: SlidesController?
     private lazy var inspector = EditorInspector(editor: self)
+    private lazy var pdfTools = PdfTools(editor: self)
     private lazy var backButton = UIBarButtonItem(
         title: String(localized: "Documents"), image: UIImage(systemName: "chevron.backward"),
         primaryAction: UIAction { [weak self] _ in self?.leave() })
@@ -128,6 +129,7 @@ public final class EditorViewController: UIDocumentViewController {
         sheetEditor = nil
         slides?.remove()
         slides = nil
+        pdfTools.detach()
         setEditing(false, animated: false)
         navigationItem.leadingItemGroups = []
         navigationItem.centerItemGroups = []
@@ -150,6 +152,7 @@ public final class EditorViewController: UIDocumentViewController {
         redoButton.isHidden = !editing
         editButtonItem.accessibilityIdentifier = editing ? "editor.done" : "editor.edit"
         inspector.setEditing(editing)
+        pdfTools.setEditing(editing)
         // Narrow bars have no room for the title next to insert, format and Done while editing, as in Pages
         navigationItem.titleView = editing && traitCollection.horizontalSizeClass == .compact ? UIView() : nil
     }
@@ -200,7 +203,7 @@ public final class EditorViewController: UIDocumentViewController {
         let slides = state.currentPage >= 0 ? SlidesController(editor: self, canvas: canvas) : nil
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
-            canvas.leadingAnchor.constraint(equalTo: slides?.canvasLeading ?? view.leadingAnchor),
+            canvas.leadingAnchor.constraint(equalTo: slides?.canvasLeading ?? pdfTools.sidebarGuide.trailingAnchor),
             canvas.trailingAnchor.constraint(equalTo: inspector.sidebarGuide.leadingAnchor),
             canvas.bottomAnchor.constraint(equalTo: slides?.canvasBottom ?? view.keyboardLayoutGuide.topAnchor)
         ])
@@ -212,9 +215,9 @@ public final class EditorViewController: UIDocumentViewController {
         setContentScrollView(canvas)
         canvas.apply(state)
         inspector.attach(canvas)
+        if state.pdf != nil { pdfTools.attach(canvas) }
 
-        // PDFs are edited in later versions
-        let editable = writableFormats.contains(format) && state.pdf == nil
+        let editable = writableFormats.contains(format)
         exportFormats = state.pdf != nil ? [] : state.sheet != nil ? ["pdf", "xlsx", "ods", "csv"]
             : UTType(filenameExtension: format)?.conforms(to: .presentation) == true ? ["pdf", "pptx", "odp"]
             : ["pdf", "docx", "odt", "rtf", "txt"]
@@ -241,11 +244,15 @@ public final class EditorViewController: UIDocumentViewController {
         // ponytail: laid out once per document, a size class change (split view) keeps the layout
         navigationItem.centerItemGroups = (compact ? [redoButton.creatingFixedGroup()] : [])
             + [findButton.creatingMovableGroup(customizationIdentifier: "find")]
+            + (pdfTools.isAttached ? [pdfTools.thumbnailsButton.creatingMovableGroup(customizationIdentifier: "pages")] : [])
         // Done in its own group: in narrow bars the system moves insert and format into the overflow menu before it
+        let tools = pdfTools.isAttached
+            ? [pdfTools.markupButton.creatingOptionalGroup(customizationIdentifier: "markup"),
+               pdfTools.inkButton.creatingOptionalGroup(customizationIdentifier: "ink")]
+            : [inspector.insertButton.creatingOptionalGroup(customizationIdentifier: "insert"),
+               inspector.formatButton.creatingOptionalGroup(customizationIdentifier: "format")]
         navigationItem.trailingItemGroups = editable
-            ? [inspector.insertButton.creatingOptionalGroup(customizationIdentifier: "insert"),
-               inspector.formatButton.creatingOptionalGroup(customizationIdentifier: "format"),
-               .fixedGroup(items: [editButtonItem])]
+            ? tools + [.fixedGroup(items: [editButtonItem])]
             : [.fixedGroup(items: [readOnlyButton])]
     }
 
@@ -376,6 +383,7 @@ public final class EditorViewController: UIDocumentViewController {
         inspector.update(state)
         sheetEditor?.update(state, edited: edited)
         slides?.update(state)
+        pdfTools.update(state)
         if edited && state.modified { onChange?() }
     }
 

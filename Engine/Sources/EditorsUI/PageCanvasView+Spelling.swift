@@ -44,7 +44,9 @@ extension PageCanvasView: UIEditMenuInteractionDelegate {
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard editing, spellChecker != nil, let word = state?.spelling?.word else { return UIMenu(children: suggestedActions) }
+        guard editing, spellChecker != nil, let word = state?.spelling?.word else {
+            return UIMenu(children: suggestedActions + (pdfTools?.menuElements() ?? []))
+        }
         let replacements = (word.variants ?? []).map { variant in
             UIAction(title: variant) { [weak self] _ in self?.run(edit: true) { try $0.replaceMisspelled(variant) } }
         }

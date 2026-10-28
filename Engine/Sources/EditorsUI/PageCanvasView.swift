@@ -57,6 +57,8 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     private(set) lazy var findInteraction = UIFindInteraction(sessionDelegate: self)
     // See PageCanvasView+Spelling
     var spellChecker: SpellChecker?
+    // See PdfTools
+    weak var pdfTools: PdfTools?
     var checkingSpelling = false
     private var layingOut = false
     // See PageCanvasView+Pages
