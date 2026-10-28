@@ -118,8 +118,8 @@ final class EditorSessionTests: XCTestCase {
         _ = try session.setTextSelection(start: 6, end: 9)
         _ = try session.replaceText(start: 6, end: 9, with: "\"aus\"")
         XCTAssertEqual([
-            "eoEngine.getTextContext()", "eoEngine.getCaretRect(6)", "eoEngine.getSelectionRects(6, 9)",
-            "eoEngine.getTextContext()", "eoEngine.getCaretRect(0)",
+            "eoEngine.getTextContext ? eoEngine.getTextContext() : 'null'", "eoEngine.getCaretRect(6)", "eoEngine.getSelectionRects(6, 9)",
+            "eoEngine.getTextContext ? eoEngine.getTextContext() : 'null'", "eoEngine.getCaretRect(0)",
             command("eoEngine.setTextSelection(6, 9)"), command(#"eoEngine.replaceText(6, 9, "\"aus\"")"#)
         ], scripts)
     }
