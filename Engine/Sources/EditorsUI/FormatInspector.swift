@@ -17,8 +17,11 @@ final class InspectorModel {
     var drawing: DrawingColors?
     /// Runs an editing command on the engine
     @ObservationIgnored var perform: (@escaping (EditorSession) throws -> EditorState) -> Void = { _ in }
+    /// Spreadsheets: shows the functions to insert into the active cell
+    @ObservationIgnored var showFunctions: (() -> Void)?
 
-    var format: TextFormat { state?.format ?? TextFormat() }
+    /// The text's format, in spreadsheets the active cell's
+    var format: TextFormat { state?.sheet.map { TextFormat(cell: $0.cellFormat) } ?? state?.format ?? TextFormat() }
     var toolbar: ToolbarState? { state?.toolbar }
 
     func run(_ command: @escaping (EditorSession) throws -> EditorState) { perform(command) }
@@ -28,14 +31,17 @@ final class InspectorModel {
 /// the table, shape, picture or chart it is in.
 struct FormatInspectorView: View {
 
-    enum Tab: Hashable { case text, paragraph, table, drawing }
+    enum Tab: Hashable { case text, paragraph, table, drawing, cell }
 
     @Bindable var model: InspectorModel
     var onClose: () -> Void
     @State private var tab = Tab.text
 
     private var tabs: [Tab] {
+        let isSheet = model.state?.sheet != nil
         switch model.state?.selectionKind ?? .text {
+        case .text where isSheet: return [.cell, .text]
+        case .drawing where isSheet, .chart where isSheet: return [.drawing, .text]
         case .text: return [.text, .paragraph]
         case .table: return [.table, .text, .paragraph]
         case .drawing, .chart: return [.drawing, .text, .paragraph]
@@ -60,6 +66,7 @@ struct FormatInspectorView: View {
                 case .paragraph: ParagraphPanel(model: model)
                 case .table: TablePanel(model: model)
                 case .drawing: DrawingPanel(model: model)
+                case .cell: CellPanel(model: model)
                 }
             }
             .listSectionSpacing(.compact)
@@ -81,6 +88,7 @@ struct FormatInspectorView: View {
         case .text: return String(localized: "Text")
         case .paragraph: return String(localized: "Paragraph")
         case .table: return String(localized: "Table")
+        case .cell: return String(localized: "Cell")
         case .drawing:
             if model.state?.selectionKind == .chart { return String(localized: "Chart") }
             return model.drawing?.textDirection == nil ? String(localized: "Picture") : String(localized: "Shape")
@@ -140,10 +148,14 @@ private struct TextPanel: View {
                 model.run { try $0.setTextColor(color) }
             }
         }
-        Section(String(localized: "Highlight")) {
-            Swatches(colors: highlightColors, selected: format.highlight, none: String(localized: "None"), id: "inspector.highlight") { color in
-                model.run { try $0.setHighlight(color) }
+        if model.state?.sheet == nil {
+            Section(String(localized: "Highlight")) {
+                Swatches(colors: highlightColors, selected: format.highlight, none: String(localized: "None"), id: "inspector.highlight") { color in
+                    model.run { try $0.setHighlight(color) }
+                }
             }
+        } else if model.state?.drawings.isEmpty == true {
+            CellAlignmentSections(model: model)
         }
     }
 }
@@ -347,7 +359,7 @@ private struct StyleToggle: View {
 }
 
 /// A row of colors ("RRGGBB") with "none" first ("" for the commands)
-private struct Swatches: View {
+struct Swatches: View {
     let colors: [String], selected: String, none: String, id: String
     let pick: (String?) -> Void
 

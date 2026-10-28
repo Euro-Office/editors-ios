@@ -113,7 +113,7 @@ final class EditorInspector: NSObject, UIAdaptivePresentationControllerDelegate,
                 controller.prefersScrollingExpandsWhenScrolledToEdge = false
             }
             // The keyboard would cover the sheet; it comes back when the sheet goes
-            canvas?.resignFirstResponder()
+            editor.view.endEditing(true)
             editor.present(sheet, animated: true)
             self.sheet = sheet
         }

@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
 
 /// Shows a document of the app, as UIDocumentViewController: the title with its menu (rename,
 /// duplicate, move, export, print), undo and redo, and on iOS 18 the launch view while no document
-/// is open. Edit edits documents and presentations in formats the engine can write
-/// (`writableFormats`), others stay read-only. Present it in a navigation controller.
+/// is open. Edit edits documents, spreadsheets (see SheetEditor) and presentations in formats the
+/// engine can write (`writableFormats`), others stay read-only. Present it in a navigation controller.
 ///
 /// The app saves: `onChange` tells it of changes, it writes with `save(to:)` (the document's
 /// `writeContents`), and when the user leaves the document `onClose` lets it save a last time and
@@ -32,6 +32,7 @@ public final class EditorViewController: UIDocumentViewController {
     private var tempDirectory = URL.temporaryDirectory
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private var canvas: PageCanvasView?
+    private var sheetEditor: SheetEditor?
     private lazy var inspector = EditorInspector(editor: self)
     private lazy var backButton = UIBarButtonItem(
         title: String(localized: "Documents"), image: UIImage(systemName: "chevron.backward"),
@@ -122,6 +123,8 @@ public final class EditorViewController: UIDocumentViewController {
     private func reset() {
         canvas?.removeFromSuperview()
         canvas = nil
+        sheetEditor?.remove()
+        sheetEditor = nil
         setEditing(false, animated: false)
         navigationItem.leadingItemGroups = []
         navigationItem.centerItemGroups = []
@@ -134,7 +137,9 @@ public final class EditorViewController: UIDocumentViewController {
 
     public override func setEditing(_ editing: Bool, animated: Bool) {
         super.setEditing(editing, animated: animated)
-        canvas?.editing = editing
+        // Spreadsheets take the keyboard in their formula bar
+        canvas?.editing = editing && sheetEditor == nil
+        sheetEditor?.setEditing(editing)
         // Takes Command-F while the canvas doesn't take the keyboard
         if !editing { becomeFirstResponder() }
         undoButton.isHidden = !editing
@@ -196,13 +201,14 @@ public final class EditorViewController: UIDocumentViewController {
         ])
         canvas.onState = { [weak self] state, edited in self?.update(state, edited: edited) }
         self.canvas = canvas
+        if state.sheet != nil { sheetEditor = SheetEditor(editor: self, canvas: canvas, model: inspector.model) }
         // The bars' blur follows the canvas, which isn't the root view
         setContentScrollView(canvas)
         canvas.apply(state)
         inspector.attach(canvas)
 
-        // Spreadsheets and PDFs are edited in later versions
-        let editable = writableFormats.contains(format) && state.sheet == nil && state.pdf == nil
+        // PDFs are edited in later versions
+        let editable = writableFormats.contains(format) && state.pdf == nil
         exportFormats = state.pdf != nil ? [] : state.sheet != nil ? ["pdf", "xlsx", "ods", "csv"]
             : UTType(filenameExtension: format)?.conforms(to: .presentation) == true ? ["pdf", "pptx", "odp"]
             : ["pdf", "docx", "odt", "rtf", "txt"]
@@ -213,7 +219,7 @@ public final class EditorViewController: UIDocumentViewController {
             becomeFirstResponder()
         }
         #if DEBUG
-        if editable { typeForChecks() }
+        if editable, sheetEditor == nil { typeForChecks() }
         findForChecks()
         #endif
     }
@@ -361,6 +367,7 @@ public final class EditorViewController: UIDocumentViewController {
         undoButton.isEnabled = state.toolbar.canUndo
         redoButton.isEnabled = state.toolbar.canRedo
         inspector.update(state)
+        sheetEditor?.update(state, edited: edited)
         if edited && state.modified { onChange?() }
     }
 

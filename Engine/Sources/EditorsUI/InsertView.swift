@@ -6,10 +6,11 @@ import EditorsEngine
 import PhotosUI
 import SwiftUI
 
-/// The insert popover, like Pages' "+": a table, a shape, a picture or a chart at the cursor.
+/// The insert popover, like Pages' "+": a table, a shape, a picture or a chart at the cursor;
+/// in spreadsheets rows, columns and functions instead of a table.
 struct InsertView: View {
 
-    enum Tab: Hashable { case table, shape, picture, chart }
+    enum Tab: Hashable { case table, cells, shape, picture, chart }
 
     let model: InspectorModel
     /// A picture's data from the photo library
@@ -38,7 +39,11 @@ struct InsertView: View {
     var body: some View {
         VStack(spacing: 16) {
             Picker(String(localized: "Insert"), selection: $tab) {
-                Label(String(localized: "Table"), systemImage: "tablecells").tag(Tab.table)
+                if model.state?.sheet == nil {
+                    Label(String(localized: "Table"), systemImage: "tablecells").tag(Tab.table)
+                } else {
+                    Label(String(localized: "Cells"), systemImage: "tablecells").tag(Tab.cells)
+                }
                 Label(String(localized: "Shape"), systemImage: "square.on.circle").tag(Tab.shape)
                 Label(String(localized: "Picture"), systemImage: "photo").tag(Tab.picture)
                 Label(String(localized: "Chart"), systemImage: "chart.bar").tag(Tab.chart)
@@ -49,6 +54,7 @@ struct InsertView: View {
 
             switch tab {
             case .table: table
+            case .cells: InsertCellsView(model: model, onDone: onDone)
             case .shape: grid(Self.shapes.map { ($0.0, $0.1, $0.2) }) { preset in insert { try $0.insertShape(preset) } }
             case .picture: picture
             case .chart: grid(Self.charts.map { (String($0.0.rawValue), $0.1, $0.2) }) { type in
@@ -59,6 +65,7 @@ struct InsertView: View {
         }
         .padding()
         .frame(minWidth: 320, minHeight: 340)
+        .onAppear { if model.state?.sheet != nil { tab = .cells } }
     }
 
     private func insert(_ command: @escaping (EditorSession) throws -> EditorState) {
@@ -121,6 +128,48 @@ struct InsertView: View {
                 .accessibilityIdentifier("inspector.insert.\(id)")
             }
         }
+    }
+}
+#endif
+
+#if os(iOS)
+/// Spreadsheets: rows and columns at the selection, a function into the active cell.
+struct InsertCellsView: View {
+    let model: InspectorModel
+    var onDone: () -> Void
+
+    var body: some View {
+        let sheet = model.state?.sheet
+        VStack(spacing: 0) {
+            row(String(localized: "Add Row Above"), "arrow.up.to.line", "rowAbove") { try $0.insertCells(.rows) }
+            row(String(localized: "Add Row Below"), "arrow.down.to.line", "rowBelow") { session in
+                guard let sheet else { return try session.state() }
+                _ = try session.selectRows(r1: sheet.r2 + 1, r2: sheet.r2 + 1 + sheet.r2 - sheet.r1)
+                return try session.insertCells(.rows)
+            }
+            row(String(localized: "Add Column Before"), "arrow.left.to.line", "columnBefore") { try $0.insertCells(.columns) }
+            row(String(localized: "Add Column After"), "arrow.right.to.line", "columnAfter") { session in
+                guard let sheet else { return try session.state() }
+                _ = try session.selectColumns(c1: sheet.c2 + 1, c2: sheet.c2 + 1 + sheet.c2 - sheet.c1)
+                return try session.insertCells(.columns)
+            }
+            // Over the popover, which it closes
+            Button { model.showFunctions?() } label: {
+                Label(String(localized: "Function"), systemImage: "function").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityIdentifier("inspector.insert.function")
+        }
+        .foregroundStyle(.primary)
+    }
+
+    private func row(_ title: String, _ icon: String, _ id: String, _ command: @escaping (EditorSession) throws -> EditorState) -> some View {
+        Button {
+            model.run(command)
+            onDone()
+        } label: {
+            Label(title, systemImage: icon).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+        .accessibilityIdentifier("inspector.insert.\(id)")
     }
 }
 #endif

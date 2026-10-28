@@ -15,8 +15,8 @@ import UIKit
 final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
     static let gap: CGFloat = 16
-    /// Points per millimeter below which a page is too small to read without zooming
-    private static let minimumScale: CGFloat = 1
+    /// Points per millimeter below which a page is too small to read without zooming (sheets: their cells)
+    var minimumScale: CGFloat = 1
 
     let session: EditorSession
     let document: EODocument
@@ -126,7 +126,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             // ponytail: a new width (rotation, split view) resets the zoom, keep the position when it bothers
             zoomScale = 1
             let widestMm = pageSizes.map(\.width).max() ?? 1
-            scale = max((width - 2 * Self.gap) / widestMm, Self.minimumScale)
+            scale = max((width - 2 * Self.gap) / widestMm, minimumScale)
             layoutPages()
         }
         // The keyboard came up: keep the cursor above it
