@@ -26,8 +26,11 @@ public final class EditorViewController: UIDocumentViewController {
     public var startsEditing = false
 
     private var format = ""
+    /// The engine writes the format: Edit, not Read-Only
+    private var editable = false
     /// The formats the document can be exported in, by extension
     private var exportFormats: [String] = []
+    private var hiddenTitle: String?
     private var engineDocument = EODocument()
     private var session: EditorSession
     private var tempDirectory = URL.temporaryDirectory
@@ -53,6 +56,14 @@ public final class EditorViewController: UIDocumentViewController {
         let item = UIBarButtonItem(title: String(localized: "Read-Only"), style: .plain, target: nil, action: nil)
         item.isEnabled = false
         item.accessibilityIdentifier = "editor.readOnly"
+        return item
+    }()
+    /// The title's menu while the title is hidden (iPhone, editing): the system's arrow is gone with
+    /// an empty title, and next to a title view it opens nothing
+    private lazy var titleMenuButton: UIBarButtonItem = {
+        let item = UIBarButtonItem(title: String(localized: "Document"), image: UIImage(systemName: "chevron.down.circle"),
+                                   menu: UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] in $0(self?.titleMenuElements() ?? []) }]))
+        item.accessibilityIdentifier = "editor.titleMenu"
         return item
     }()
 
@@ -96,6 +107,11 @@ public final class EditorViewController: UIDocumentViewController {
             activityIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             activityIndicator.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
+        registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (self: Self, _) in
+            guard self.canvas != nil else { return }
+            self.layOutBar()
+            self.layOutTitle()
+        }
     }
 
     public override func documentDidOpen() {
@@ -107,10 +123,8 @@ public final class EditorViewController: UIDocumentViewController {
     public override func navigationItemDidUpdate() {
         super.navigationItemDidUpdate()
         // The system's menu is the suggested actions (rename, duplicate, move, export, print of the
-        // responder chain); export in other formats is added
-        navigationItem.titleMenuProvider = { [weak self] suggested in
-            UIMenu(children: suggested + (self?.titleMenuElements() ?? []))
-        }
+        // responder chain); export in other formats is added, and on iPhone the bar's tools
+        layOutTitle()
         // The launch view's back would leave without the app saving: the editor's back calls onClose
         navigationItem.backAction = nil
     }
@@ -153,10 +167,26 @@ public final class EditorViewController: UIDocumentViewController {
         if !editing { becomeFirstResponder() }
         undoButton.isHidden = !editing
         redoButton.isHidden = !editing
+        titleMenuButton.isHidden = !editing
         editButtonItem.accessibilityIdentifier = editing ? "editor.done" : "editor.edit"
         inspector.setEditing(editing)
-        // Narrow bars have no room for the title next to insert, format and Done while editing, as in Pages
-        navigationItem.titleView = editing && traitCollection.horizontalSizeClass == .compact ? UIView() : nil
+        layOutTitle()
+    }
+
+    /// Narrow bars have no room for the title next to insert, format and Done while editing, as in
+    /// Pages: the title's menu is a button next to undo then, without the system's share, rename and move
+    private func layOutTitle() {
+        // The system sets the title (also on rename and move): kept while it is hidden
+        if isEditing && traitCollection.horizontalSizeClass == .compact {
+            if navigationItem.title != "" { hiddenTitle = navigationItem.title }
+            navigationItem.title = ""
+        } else if let hiddenTitle {
+            navigationItem.title = hiddenTitle
+            self.hiddenTitle = nil
+        }
+        navigationItem.titleMenuProvider = { [weak self] suggested in
+            UIMenu(children: suggested + (self?.titleMenuElements() ?? []))
+        }
     }
 
     private func open() {
@@ -221,11 +251,11 @@ public final class EditorViewController: UIDocumentViewController {
         inspector.attach(canvas)
         pdfTools?.attach(canvas)
 
-        let editable = writableFormats.contains(format)
+        editable = writableFormats.contains(format)
         exportFormats = state.pdf != nil ? [] : state.sheet != nil ? ["pdf", "xlsx", "ods", "csv"]
             : UTType(filenameExtension: format)?.conforms(to: .presentation) == true ? ["pdf", "pptx", "odp"]
             : ["pdf", "docx", "odt", "rtf", "txt"]
-        layOutBar(editable: editable)
+        layOutBar()
         if editable {
             setEditing(startsEditing, animated: false)
         } else {
@@ -239,14 +269,13 @@ public final class EditorViewController: UIDocumentViewController {
 
     /// As in Pages: back, undo and redo at the leading edge, insert, format and Edit or Read-Only at
     /// the trailing one, the tools in the middle on iPad. On iPhone redo and the tools are in the
-    /// overflow menu, so that Done keeps its place.
-    private func layOutBar(editable: Bool) {
+    /// title's menu: the bar has no room for an overflow menu next to back, undo, the title's menu,
+    /// insert, format and Done, and the system then hides whole groups, back and undo or Done.
+    private func layOutBar() {
         let compact = traitCollection.horizontalSizeClass == .compact
-        navigationItem.leadingItemGroups = [.fixedGroup(items: [backButton]), .fixedGroup(items: compact ? [undoButton] : [undoButton, redoButton])]
+        navigationItem.leadingItemGroups = [.fixedGroup(items: [backButton]), .fixedGroup(items: compact ? [undoButton, titleMenuButton] : [undoButton, redoButton])]
         navigationItem.customizationIdentifier = "eu.eurooffice.editor"
-        // ponytail: laid out once per document, a size class change (split view) keeps the layout
-        navigationItem.centerItemGroups = (compact ? [redoButton.creatingFixedGroup()] : [])
-            + [findButton.creatingMovableGroup(customizationIdentifier: "find")]
+        navigationItem.centerItemGroups = compact ? [] : [findButton.creatingMovableGroup(customizationIdentifier: "find")]
             + (pdfTools.map { [$0.thumbnailsButton.creatingMovableGroup(customizationIdentifier: "pages")] } ?? [])
         // PDFs are marked up and drawn on, the other kinds get insert and format; presentations also Play
         let tools = pdfTools.map { [$0.markupButton.creatingOptionalGroup(customizationIdentifier: "markup"),
@@ -260,10 +289,20 @@ public final class EditorViewController: UIDocumentViewController {
             : [.fixedGroup(items: [readOnlyButton])])
     }
 
-    // MARK: - Title menu: export and print
+    // MARK: - Title menu: export, print, and on iPhone redo, find and a PDF's pages
 
     private func titleMenuElements() -> [UIMenuElement] {
         guard canvas != nil else { return [] }
+        let compact = traitCollection.horizontalSizeClass == .compact
+        let barItems = compact ? [redoButton, findButton] + (pdfTools.map { [$0.thumbnailsButton] } ?? []) : []
+        let barActions = barItems.filter { !$0.isHidden }.compactMap { item in
+            (item.primaryAction?.copy() as? UIAction).map {
+                $0.title = item.title ?? ""
+                $0.image = item.image
+                $0.attributes = item.isEnabled ? [] : .disabled
+                return $0
+            }
+        }
         let export = exportFormats.map { format in
             UIAction(title: Self.formatNames[format] ?? format.uppercased(), subtitle: ".\(format)") { [weak self] _ in
                 self?.export(format)
@@ -273,7 +312,8 @@ public final class EditorViewController: UIDocumentViewController {
             self?.printContent(nil)
         }
         return [UIMenu(title: String(localized: "Export"), image: UIImage(systemName: "square.and.arrow.up"), children: export),
-                UIMenu(options: .displayInline, children: [print])]
+                UIMenu(options: .displayInline, children: [print]),
+                UIMenu(options: .displayInline, children: barActions)]
     }
 
     private static let formatNames = [
