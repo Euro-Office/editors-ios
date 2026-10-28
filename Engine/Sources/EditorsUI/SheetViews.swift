@@ -6,10 +6,18 @@ import EditorsEngine
 import SwiftUI
 import UIKit
 
+/// Frozen columns and rows (`cols` and `rows` of them), moved right and down by `dx` and `dy`
+/// points of the page to stay in view.
+struct FrozenPanes: Equatable {
+    var cols = 0, rows = 0
+    var dx: CGFloat = 0, dy: CGFloat = 0
+}
+
 /// The selection over a sheet's page (a subview of it, so it scrolls and zooms with it): the
-/// selected cells with their handles, the active cell, the text being typed into it and the
-/// selected drawings. While no cell is edited it is the first responder: keys, typing (which
-/// starts editing the active cell), copy and paste go to the sheet editor.
+/// selected cells with their handles, the active cell, the text being typed into it, the
+/// selected drawings and the cursor in a shape's text. While no cell is edited it is the first
+/// responder: keys, typing (which starts editing the active cell or goes into the shape's text
+/// being edited), copy and paste go to the sheet editor.
 final class SheetGridView: UIView, UIKeyInput {
 
     weak var editor: SheetEditor?
@@ -22,11 +30,22 @@ final class SheetGridView: UIView, UIKeyInput {
     var drawings: [DrawingFrame] = [] { didSet { setNeedsLayout() } }
     /// Text typed into the active cell and not entered yet, shown over it
     var editingText: String? { didSet { setNeedsLayout() } }
+    /// Frozen cells show where the panes are (see FrozenPaneView)
+    var frozen = FrozenPanes() { didSet { if frozen != oldValue { setNeedsLayout() } } }
+    /// The cursor and the selection in the text of a shape being edited
+    var textCursor: Cursor? { didSet { setNeedsLayout() } }
+    var textSelection: [SelectionArea] = [] { didSet { setNeedsLayout() } }
+    /// The text of a shape is edited: the keyboard shows and types into it
+    var takesText = false {
+        didSet { if takesText != oldValue, isFirstResponder { reloadInputViews() } }
+    }
 
     private let selectionLayer = CAShapeLayer()
     private let activeLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
     private let drawingsLayer = CAShapeLayer()
+    private let textCursorLayer = CAShapeLayer()
+    private let textSelectionLayer = CAShapeLayer()
     private let editingLabel = UILabel()
     private let noKeyboard = UIView()
 
@@ -36,8 +55,9 @@ final class SheetGridView: UIView, UIKeyInput {
         layer.zPosition = 1
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         selectionLayer.opacity = 0.12
-        for shape in [activeLayer, drawingsLayer] { shape.fillColor = nil }
-        for shape in [selectionLayer, activeLayer, handlesLayer, drawingsLayer] { layer.addSublayer(shape) }
+        textSelectionLayer.opacity = 0.25
+        for shape in [activeLayer, drawingsLayer, textCursorLayer] { shape.fillColor = nil }
+        for shape in [selectionLayer, activeLayer, handlesLayer, drawingsLayer, textSelectionLayer, textCursorLayer] { layer.addSublayer(shape) }
         editingLabel.backgroundColor = .white
         editingLabel.textColor = .black
         editingLabel.layer.zPosition = 2
@@ -47,18 +67,36 @@ final class SheetGridView: UIView, UIKeyInput {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// The cells' rectangle in the view, within the columns and rows the geometry has
+    /// The cells' rectangle in the view, within the columns and rows the geometry has; frozen
+    /// cells where their pane is, the others not under the panes
     func rect(c1: Int, r1: Int, c2: Int, r2: Int) -> CGRect {
         let cols = geometry.cols, rows = geometry.rows
         guard cols.count > 1, rows.count > 1 else { return .zero }
-        let x1 = cols[min(c1, cols.count - 1)], x2 = cols[min(c2 + 1, cols.count - 1)]
-        let y1 = rows[min(r1, rows.count - 1)], y2 = rows[min(r2 + 1, rows.count - 1)]
-        return CGRect(x: x1 * scale, y: y1 * scale, width: (x2 - x1) * scale, height: (y2 - y1) * scale)
+        let x1 = edge(cols, c1, cell: c1, frozen.cols, frozen.dx), x2 = edge(cols, c2 + 1, cell: c2, frozen.cols, frozen.dx)
+        let y1 = edge(rows, r1, cell: r1, frozen.rows, frozen.dy), y2 = edge(rows, r2 + 1, cell: r2, frozen.rows, frozen.dy)
+        return CGRect(x: x1, y: y1, width: max(x2 - x1, 0), height: max(y2 - y1, 0))
+    }
+
+    /// Where a column's or row's edge shows: frozen ones moved with their pane, the others not under it
+    private func edge(_ edges: [Double], _ index: Int, cell: Int, _ frozenCount: Int, _ shift: CGFloat) -> CGFloat {
+        let position = edges[min(index, edges.count - 1)] * scale
+        guard frozenCount > 0, shift > 0 else { return position }
+        return cell < frozenCount ? position + shift : max(position, edges[min(frozenCount, edges.count - 1)] * scale + shift)
+    }
+
+    /// The point of the page that shows at a point of the view: in a frozen pane, a frozen cell's
+    func pagePoint(_ point: CGPoint) -> CGPoint {
+        func unshift(_ value: CGFloat, _ edges: [Double], _ frozenCount: Int, _ shift: CGFloat) -> CGFloat {
+            guard frozenCount > 0, shift > 0, value >= shift, value < edges[min(frozenCount, edges.count - 1)] * scale + shift else { return value }
+            return value - shift
+        }
+        return CGPoint(x: unshift(point.x, geometry.cols, frozen.cols, frozen.dx), y: unshift(point.y, geometry.rows, frozen.rows, frozen.dy))
     }
 
     /// The cell under a point of the view
     func cell(at point: CGPoint) -> (col: Int, row: Int) {
-        (geometry.columnAt(max(point.x, 0) / scale), geometry.rowAt(max(point.y, 0) / scale))
+        let point = pagePoint(point)
+        return (geometry.columnAt(max(point.x, 0) / scale), geometry.rowAt(max(point.y, 0) / scale))
     }
 
     var selectionRect: CGRect? { sheet.map { rect(c1: $0.c1, r1: $0.r1, c2: $0.c2, r2: $0.r2) } }
@@ -100,6 +138,21 @@ final class SheetGridView: UIView, UIKeyInput {
             for corner in corners { frames.addEllipse(in: CGRect(x: corner.x - radius, y: corner.y - radius, width: 2 * radius, height: 2 * radius)) }
         }
         drawingsLayer.path = frames
+        textCursorLayer.strokeColor = tint
+        textCursorLayer.lineWidth = line
+        textSelectionLayer.fillColor = tint
+        let cursor = CGMutablePath()
+        if let textCursor {
+            cursor.move(to: CGPoint(x: textCursor.x1 * scale, y: textCursor.y1 * scale))
+            cursor.addLine(to: CGPoint(x: textCursor.x2 * scale, y: textCursor.y2 * scale))
+        }
+        textCursorLayer.path = cursor
+        let selected = CGMutablePath()
+        for area in textSelection {
+            let corners = stride(from: 0, to: area.points.count - 1, by: 2).map { CGPoint(x: area.points[$0] * scale, y: area.points[$0 + 1] * scale) }
+            if corners.count > 2 { selected.addLines(between: corners + [corners[0]]) }
+        }
+        textSelectionLayer.path = selected
         CATransaction.commit()
 
         // Typed text over the active cell, as wide as it needs
@@ -121,35 +174,41 @@ final class SheetGridView: UIView, UIKeyInput {
     // MARK: - Keys (UIKeyInput), no on-screen keyboard
 
     override var canBecomeFirstResponder: Bool { editor != nil }
-    override var inputView: UIView? { noKeyboard }
-    var hasText: Bool { false }
+    override var inputView: UIView? { takesText ? nil : noKeyboard }
+    var hasText: Bool { takesText }
     var autocorrectionType = UITextAutocorrectionType.no
     func insertText(_ text: String) { editor?.typed(text) }
     func deleteBackward() { editor?.clear() }
 
     override var undoManager: UndoManager? { editor?.undoManager }
 
-    override var keyCommands: [UIKeyCommand]? { Self.keyCommands }
+    override var keyCommands: [UIKeyCommand]? { takesText ? Self.keyCommands : Self.keyCommands.filter { $0.input != UIKeyCommand.inputEscape } }
 
-    /// Arrows move the selection (with Shift extend it), Tab and Return move to the next cell
+    /// Arrows move the selection (with Shift extend it), Tab and Return move to the next cell; in
+    /// a shape's text they are the text's keys (with their web key codes), Escape leaves it
     private static let keyCommands: [UIKeyCommand] = {
-        func command(_ input: String, _ flags: UIKeyModifierFlags, _ move: (Int, Int)) -> UIKeyCommand {
+        func command(_ input: String, _ flags: UIKeyModifierFlags, _ move: (Int, Int), _ keyCode: Int) -> UIKeyCommand {
             let command = UIKeyCommand(title: "", action: #selector(keyPressed), input: input, modifierFlags: flags,
-                                       propertyList: [move.0, move.1, flags.contains(.shift) && !["\t", "\r"].contains(input)])
+                                       propertyList: [move.0, move.1, flags.contains(.shift) && !["\t", "\r"].contains(input), keyCode])
             command.wantsPriorityOverSystemBehavior = true
             return command
         }
-        let arrows = [(UIKeyCommand.inputLeftArrow, (-1, 0)), (UIKeyCommand.inputRightArrow, (1, 0)),
-                      (UIKeyCommand.inputUpArrow, (0, -1)), (UIKeyCommand.inputDownArrow, (0, 1))]
-        return arrows.flatMap { input, move in [command(input, [], move), command(input, .shift, move)] }
-            + [command("\t", [], (1, 0)), command("\t", .shift, (-1, 0)), command("\r", [], (0, 1)), command("\r", .shift, (0, -1))]
+        let arrows = [(UIKeyCommand.inputLeftArrow, (-1, 0), 37), (UIKeyCommand.inputRightArrow, (1, 0), 39),
+                      (UIKeyCommand.inputUpArrow, (0, -1), 38), (UIKeyCommand.inputDownArrow, (0, 1), 40)]
+        return arrows.flatMap { input, move, keyCode in [command(input, [], move, keyCode), command(input, .shift, move, keyCode)] }
+            + [command("\t", [], (1, 0), 9), command("\t", .shift, (-1, 0), 9), command("\r", [], (0, 1), 13), command("\r", .shift, (0, -1), 13),
+               command(UIKeyCommand.inputEscape, [], (0, 0), 27)]
             + [UIKeyCommand(input: UIKeyCommand.inputDelete, modifierFlags: [], action: #selector(deletePressed))]
     }()
 
     @objc private func keyPressed(_ command: UIKeyCommand) {
         guard let values = command.propertyList as? [Any], let dCol = values[0] as? Int, let dRow = values[1] as? Int,
-              let extend = values[2] as? Bool else { return }
-        editor?.move(dCol, dRow, extend: extend)
+              let extend = values[2] as? Bool, let keyCode = values[3] as? Int else { return }
+        if takesText {
+            editor?.textKey(keyCode, shift: command.modifierFlags.contains(.shift))
+        } else if keyCode != 27 {
+            editor?.move(dCol, dRow, extend: extend)
+        }
     }
 
     @objc private func deletePressed() { editor?.clear() }
@@ -174,6 +233,8 @@ final class SheetHeaderView: UIView {
     /// The visible columns or rows: index and extent along the axis, in the view's coordinates
     var items: [(index: Int, start: CGFloat, end: CGFloat)] = [] { didSet { setNeedsDisplay() } }
     var selected: ClosedRange<Int>? { didSet { setNeedsDisplay() } }
+    /// A column or row being resized: its end moved by `delta`, the next ones with it
+    var resize: (index: Int, delta: CGFloat)? { didSet { setNeedsDisplay() } }
 
     init(columns: Bool) {
         self.columns = columns
@@ -191,7 +252,11 @@ final class SheetHeaderView: UIView {
         let separator = UIColor.separator, font = UIFont.systemFont(ofSize: 11, weight: .medium)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
-        for item in items where item.end - item.start > 0.5 {
+        for var item in items where item.end - item.start > 0.5 {
+            if let resize, item.index >= resize.index {
+                item.end += resize.delta
+                if item.index > resize.index { item.start += resize.delta }
+            }
             let cell = columns ? CGRect(x: item.start, y: 0, width: item.end - item.start, height: bounds.height)
                 : CGRect(x: 0, y: item.start, width: bounds.width, height: item.end - item.start)
             let isSelected = selected?.contains(item.index) == true
@@ -222,6 +287,56 @@ final class SheetHeaderView: UIView {
 
     /// Blended, as the colors are translucent (UIRectFill copies)
     private func fill(_ rect: CGRect) { UIBezierPath(rect: rect).fill() }
+}
+
+/// A frozen part of the sheet's page over the page, moved to stay in view as Numbers' header rows
+/// and columns do: the part of the page's base image and its own tiles of it, a line at its
+/// right and bottom edges.
+final class FrozenPaneView: UIView {
+
+    private var tiles: TilesView?
+    private let line = CAShapeLayer()
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        backgroundColor = .white
+        // Over the page's tiles, below the selection
+        layer.zPosition = 0.5
+        line.strokeColor = UIColor.gray.cgColor
+        line.fillColor = nil
+        layer.addSublayer(line)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Shows `source`, a part of the page, at `origin` of the page
+    func show(_ page: PageView, _ source: CGRect, at origin: CGPoint, lineWidth: CGFloat) {
+        let size = page.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        if tiles?.bounds.size != size {
+            tiles?.removeFromSuperview()
+            let tiles = TilesView(document: page.document, page: Int32(page.page), frame: page.bounds)
+            insertSubview(tiles, at: 0)
+            self.tiles = tiles
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        frame = CGRect(origin: origin, size: source.size)
+        tiles?.frame.origin = CGPoint(x: -source.minX, y: -source.minY)
+        layer.contents = page.layer.contents
+        layer.contentsRect = CGRect(x: source.minX / size.width, y: source.minY / size.height,
+                                    width: source.width / size.width, height: source.height / size.height)
+        let path = CGMutablePath()
+        path.addLines(between: [CGPoint(x: bounds.maxX, y: 0), CGPoint(x: bounds.maxX, y: bounds.maxY), CGPoint(x: 0, y: bounds.maxY)])
+        line.path = path
+        line.lineWidth = lineWidth
+        CATransaction.commit()
+    }
+
+    /// The page changed: its tiles are drawn again
+    func redraw() { tiles?.setNeedsDisplay() }
 }
 
 /// The formula bar's field: Tab and Shift-Tab move to the next cell, Escape cancels.

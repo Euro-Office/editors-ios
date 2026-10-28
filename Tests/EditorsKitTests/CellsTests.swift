@@ -29,9 +29,17 @@ final class CellsTests: XCTestCase {
         _ = try session.setNumberFormatType(.percent)
         _ = try session.setBorders(.outer)
         _ = try session.setVerticalAlign(.top)
-        for command in ["insertCells(4)", "deleteCells(3)", "setNumberFormatType(8)", #"setBorders("outer")"#, "setVerticalAlign(4)"] {
+        _ = try session.duplicateSheet()
+        for command in ["insertCells(4)", "deleteCells(3)", "setNumberFormatType(8)", #"setBorders("outer")"#, "setVerticalAlign(4)",
+                        "duplicateSheet()"] {
             XCTAssertTrue(scripts.contains { $0.contains("eoEngine.\(command)") }, command)
         }
+    }
+
+    func testWarningMessages() {
+        XCTAssertEqual("The formula uses a function that doesn't exist.", CellWarning.message(-304))
+        XCTAssertEqual("The sheet is protected.", CellWarning.message(1030))
+        XCTAssertNil(CellWarning.message(-1))
     }
 
     func testTextFormatOfACell() throws {

@@ -77,4 +77,43 @@ extension EditorSession {
     public func setBorders(_ borders: CellBorders) throws -> EditorState { try setBorders(borders.rawValue) }
 
     public func setVerticalAlign(_ alignment: CellVerticalAlignment) throws -> EditorState { try setVerticalAlign(alignment.rawValue) }
+
+    /// A copy of the active sheet before it ("Sheet1 (2)"), which becomes the active one.
+    public func duplicateSheet() throws -> EditorState { try command("eoEngine.duplicateSheet()") }
+}
+
+/// Why sdkjs refused a change of the cells (`SheetState.warning`, Asc.c_oAscError.ID).
+public enum CellWarning {
+    /// A readable message for the common ones, nil for the others.
+    public static func message(_ code: Int) -> String? {
+        switch code {
+        case -300, -308: String(localized: "The formula has a parenthesis too many or too few.")
+        case -301: String(localized: "The formula has an operator in the wrong place.")
+        case -302, -303: String(localized: "A function in the formula has too many or too few arguments.")
+        case -304: String(localized: "The formula uses a function that doesn't exist.")
+        case -307: String(localized: "The formula is missing a value or reference.")
+        case -72, -309, -310: String(localized: "The formula refers to a cell or name that doesn't exist.")
+        case -73, -305, -306: String(localized: "The formula has an error.")
+        case -297: String(localized: "The formula has too many references.")
+        case -298: String(localized: "The formula is too long.")
+        case -299: String(localized: "A text in the formula is too long.")
+        case -320: String(localized: "The formula refers to its own cell.")
+        case -64: String(localized: "The copied cells and the selected ones aren't the same size.")
+        case -65: String(localized: "Merged cells can't be changed in part.")
+        case -66, -69: String(localized: "This doesn't work with several selected areas.")
+        case -74: String(localized: "The cells can't be moved there.")
+        case -81: String(localized: "The cells can't be filled this way.")
+        case -450, -451: String(localized: "A part of an array formula can't be changed.")
+        case -50: String(localized: "Select cells with data first.")
+        case -51, -52, -56, -57: String(localized: "The cells of a table can't be changed this way.")
+        case -58: String(localized: "Filtered cells can't be changed this way.")
+        case -312, -319: String(localized: "A pivot table can't be changed this way.")
+        case -45: String(localized: "The value isn't allowed in this cell.")
+        case -54: String(localized: "Someone else is editing these cells.")
+        case -55: String(localized: "Someone else is renaming this sheet.")
+        case 1030, 1032, 1033, 1034: String(localized: "The sheet is protected.")
+        case 1081: String(localized: "These cells are protected.")
+        default: nil
+        }
+    }
 }

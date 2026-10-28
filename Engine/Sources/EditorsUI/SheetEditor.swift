@@ -9,15 +9,18 @@ import UniformTypeIdentifiers
 
 /// Spreadsheets, as in Numbers: the canvas shows the sheet as one page, this adds what is around
 /// it. Column and row headers stay at the edges (a tap selects a column or row, dragging selects
-/// more, a tap on a selected one shows its menu), the sheet tabs at the bottom (a tap switches,
-/// the active one's menu renames, moves, hides and deletes; "+" adds one).
+/// more, a tap on a selected one shows its menu, dragging a selected one's edge resizes, a double
+/// tap on it fits a column), frozen rows and columns stay in view (`FrozenPaneView`), the sheet
+/// tabs at the bottom (a tap switches, the active one's menu renames, duplicates, moves, hides
+/// and deletes; "+" adds one).
 ///
 /// While editing, a tap selects a cell (a tap on the selection shows the edit menu), dragging
 /// its handles or a long press and drag extends the selection, a double tap or typing edits the
 /// active cell in the formula bar above the sheet: Return and Tab enter the text and move to the
 /// next cell, the checkmark enters it, Escape and the cross drop it. While a formula is typed, a
 /// tap on a cell inserts its reference. Pictures, shapes and charts are selected by a tap and
-/// moved and resized by a long press and drag (`touchDrawing`).
+/// moved and resized by a long press and drag (`touchDrawing`); a tap into a selected shape's
+/// text edits it with the keyboard (the grid takes the keys, see SheetGridView).
 @MainActor
 final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDelegate, UIEditMenuInteractionDelegate {
 
@@ -53,6 +56,16 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
     private let tabs = UIStackView()
     private let tabsBar = UIView()
     private let tabsBackground = UIView()
+    /// Frozen rows, frozen columns, and where both meet
+    private let frozenPanes = [FrozenPaneView(), FrozenPaneView(), FrozenPaneView()]
+    /// The line where a column or row being resized ends
+    private let resizeGuide = UIView()
+    /// A column or row being resized: in its header, its start and end
+    private var resizing: (index: Int, start: CGFloat, end: CGFloat)?
+    /// Where the last touch on a header began (a pan begins some points away)
+    private var headerTouch = CGPoint.zero
+    /// The last tap on a column's edge, for a double tap that fits it
+    private var edgeTap: (index: Int, time: Date)?
     private lazy var formulaBarHeight = formulaBar.heightAnchor.constraint(equalToConstant: 0)
     private lazy var cellMenu = UIEditMenuInteraction(delegate: self)
     private lazy var columnMenu = UIEditMenuInteraction(delegate: self)
@@ -96,7 +109,7 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
 
     func remove() {
         observations = []
-        for view in [grid, columnHeader, rowHeader, corner, formulaBar, tabsBar, tabsBackground] { view.removeFromSuperview() }
+        for view in [grid, columnHeader, rowHeader, corner, formulaBar, tabsBar, tabsBackground, resizeGuide] + frozenPanes { view.removeFromSuperview() }
         canvas.contentInset = .zero
         for recognizer in [tap, doubleTap, longPress, handlePan] { canvas.removeGestureRecognizer(recognizer) }
     }
@@ -154,8 +167,14 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         corner.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(selectAll)))
         for header in [columnHeader, rowHeader] {
             header.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(headerTapped)))
-            header.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(headerDragged)))
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(headerDragged))
+            pan.delegate = self
+            header.addGestureRecognizer(pan)
         }
+
+        resizeGuide.backgroundColor = view.tintColor
+        resizeGuide.isHidden = true
+        resizeGuide.isUserInteractionEnabled = false
 
         // The bar's color down to the screen's edge
         tabsBackground.backgroundColor = .secondarySystemBackground
@@ -165,6 +184,7 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
+        view.addSubview(resizeGuide)
         let safe = view.safeAreaLayoutGuide
         let tabsBottom = tabsBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
         tabsBottom.priority = .defaultHigh
@@ -245,6 +265,7 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         formulaBarHeight.constant = editing ? Self.barHeight : 0
         updateInsets()
         grid.isHidden = !editing && canvas.state?.search == nil
+        grid.takesText = editing && editsShapeText
         if editing { grid.becomeFirstResponder() } else if grid.isFirstResponder { grid.resignFirstResponder() }
         updateUndo()
         updateTabs(force: true)
@@ -261,6 +282,10 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         grid.geometry = geometry
         grid.sheet = sheet
         grid.drawings = state.drawings
+        grid.textCursor = state.cursor
+        grid.textSelection = state.selection
+        grid.takesText = editing && editsShapeText
+        if !state.dirtyPages.isEmpty { frozenPanes.forEach { $0.redraw() } }
         grid.isHidden = !editing && state.search == nil
         scrolled()
         updateUndo()
@@ -274,7 +299,11 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         if cellChanged, previous != nil { reveal(col: sheet.col, row: sheet.row) }
         updateTabs()
         if let warning = sheet.warning, edited {
-            showAlert(String(localized: "The cells can't be changed this way."), message: String(localized: "Error \(warning)"))
+            if let message = CellWarning.message(warning) {
+                showAlert(message)
+            } else {
+                showAlert(String(localized: "The cells can't be changed this way."), message: String(localized: "Error \(warning)"))
+            }
         }
         // Back from the inspector or a menu: keys go to the sheet again
         if editing, !field.isFirstResponder, !grid.isFirstResponder, editor.presentedViewController == nil {
@@ -301,23 +330,55 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
 
     private func updateHeaders() {
         guard grid.superview != nil, geometry.colCount > 0, geometry.rowCount > 0 else { return }
-        let scale = grid.scale
-        let left = columnHeader.convert(CGPoint.zero, to: grid).x / scale
-        let right = columnHeader.convert(CGPoint(x: columnHeader.bounds.width, y: 0), to: grid).x / scale
-        columnHeader.items = (geometry.columnAt(left)...geometry.columnAt(right)).map { col in
-            (col, grid.convert(CGPoint(x: geometry.cols[col] * scale, y: 0), to: columnHeader).x,
-             grid.convert(CGPoint(x: geometry.cols[col + 1] * scale, y: 0), to: columnHeader).x)
+        updateFrozenPanes()
+        let left = columnHeader.convert(CGPoint.zero, to: grid).x
+        let right = columnHeader.convert(CGPoint(x: columnHeader.bounds.width, y: 0), to: grid).x
+        columnHeader.items = shown(geometry.cols, grid.frozen.cols, from: left, to: right, at: geometry.columnAt).map { col in
+            let cell = grid.rect(c1: col, r1: 0, c2: col, r2: 0)
+            return (col, grid.convert(CGPoint(x: cell.minX, y: 0), to: columnHeader).x, grid.convert(CGPoint(x: cell.maxX, y: 0), to: columnHeader).x)
         }
-        let top = rowHeader.convert(CGPoint.zero, to: grid).y / scale
-        let bottom = rowHeader.convert(CGPoint(x: 0, y: rowHeader.bounds.height), to: grid).y / scale
-        rowHeader.items = (geometry.rowAt(top)...geometry.rowAt(bottom)).map { row in
-            (row, grid.convert(CGPoint(x: 0, y: geometry.rows[row] * scale), to: rowHeader).y,
-             grid.convert(CGPoint(x: 0, y: geometry.rows[row + 1] * scale), to: rowHeader).y)
+        let top = rowHeader.convert(CGPoint.zero, to: grid).y
+        let bottom = rowHeader.convert(CGPoint(x: 0, y: rowHeader.bounds.height), to: grid).y
+        rowHeader.items = shown(geometry.rows, grid.frozen.rows, from: top, to: bottom, at: geometry.rowAt).map { row in
+            let cell = grid.rect(c1: 0, r1: row, c2: 0, r2: row)
+            return (row, grid.convert(CGPoint(x: 0, y: cell.minY), to: rowHeader).y, grid.convert(CGPoint(x: 0, y: cell.maxY), to: rowHeader).y)
         }
         let shown = editing ? sheet : nil
         // Whole columns don't highlight all rows, nor whole rows all columns
         columnHeader.selected = shown.flatMap { $0.isWholeRows && !$0.isWholeColumns ? nil : $0.c1...$0.c2 }
         rowHeader.selected = shown.flatMap { $0.isWholeColumns && !$0.isWholeRows ? nil : $0.r1...$0.r2 }
+    }
+
+    /// The columns or rows in view between two points of the grid: the frozen ones, then the
+    /// ones from their pane's edge on
+    private func shown(_ edges: [Double], _ frozen: Int, from start: CGFloat, to end: CGFloat, at index: (Double) -> Int) -> [Int] {
+        let scale = grid.scale
+        let first = index(max(start / scale, edges[0]) + edges[frozen] - edges[0]), last = index(end / scale)
+        return Array(0..<frozen) + (first <= last ? Array(first...last) : [])
+    }
+
+    /// Frozen rows stay below the column headers and frozen columns beside the row headers: panes
+    /// over the page show them there
+    private func updateFrozenPanes() {
+        guard let page = grid.superview as? PageView else { return }
+        let scale = grid.scale, cols = geometry.cols, rows = geometry.rows
+        let frozenCols = min(sheet?.frozenCol ?? 0, geometry.colCount), frozenRows = min(sheet?.frozenRow ?? 0, geometry.rowCount)
+        let x = cols[0] * scale, y = rows[0] * scale
+        let width = cols[frozenCols] * scale - x, height = rows[frozenRows] * scale - y
+        // How far the page is scrolled under the headers
+        let visible = corner.convert(CGPoint(x: corner.bounds.maxX, y: corner.bounds.maxY), to: grid)
+        // Not for a point's rounding: each pane renders tiles
+        let dx = frozenCols > 0 && visible.x - x > 1 ? visible.x - x : 0, dy = frozenRows > 0 && visible.y - y > 1 ? visible.y - y : 0
+        grid.frozen = FrozenPanes(cols: frozenCols, rows: frozenRows, dx: dx, dy: dy)
+        let panes = [(dy > 0, CGRect(x: 0, y: y, width: page.bounds.width, height: height), CGPoint(x: 0, y: y + dy)),
+                     (dx > 0, CGRect(x: x, y: 0, width: width, height: page.bounds.height), CGPoint(x: x + dx, y: 0)),
+                     (dx > 0 && dy > 0, CGRect(x: x, y: y, width: width, height: height), CGPoint(x: x + dx, y: y + dy))]
+        for (pane, (shown, source, origin)) in zip(frozenPanes, panes) {
+            pane.isHidden = !shown
+            guard shown else { continue }
+            if pane.superview !== page { page.addSubview(pane) }
+            pane.show(page, source, at: origin, lineWidth: 1 / canvas.zoomScale)
+        }
     }
 
     /// Scrolls the cell into view
@@ -329,6 +390,12 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
 
     @objc private func keyboardShown() {
         if field.isFirstResponder { reveal(col: active.col, row: active.row) }
+        // The shape's cursor above the keyboard (and the tabs on it)
+        guard grid.takesText, let cursor = grid.textCursor, let view = editor.view else { return }
+        view.layoutIfNeeded()
+        let caret = grid.convert(CGPoint(x: cursor.x2 * grid.scale, y: cursor.y2 * grid.scale), to: view)
+        let bottom = tabsBar.frame.minY - 16
+        if caret.y > bottom { canvas.setContentOffset(CGPoint(x: canvas.contentOffset.x, y: canvas.contentOffset.y + caret.y - bottom), animated: true) }
     }
 
     // MARK: - Commands
@@ -390,13 +457,23 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         if field.isFirstResponder { grid.becomeFirstResponder() }
     }
 
+    /// The text of a shape is edited: the keyboard types into it
+    private var editsShapeText: Bool { canvas.state.map { $0.cursor != nil || !$0.selection.isEmpty } ?? false }
+
+    /// Keys in a shape's text, with their web key codes
+    func textKey(_ keyCode: Int, shift: Bool = false) {
+        run(edit: [8, 9, 13, 46].contains(keyCode)) { try $0.keyDown(keyCode, shift: shift) }
+    }
+
     func clear() {
+        if editsShapeText { return textKey(8) }
         if canvas.state?.drawings.isEmpty == false { return run { try $0.keyDown(46) } }
         run { try $0.clearCells() }
     }
 
     /// Typing on the sheet starts editing the active cell with it
     func typed(_ text: String) {
+        if editsShapeText { return text == "\n" ? textKey(13) : run { try $0.commitText(text) } }
         guard canvas.state?.drawings.isEmpty != false else { return }
         if text == "\n" { return move(0, 1, extend: false) }
         if text == "\t" { return move(1, 0, extend: false) }
@@ -542,12 +619,17 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         return true
     }
 
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let header = recognizer.view as? SheetHeaderView { headerTouch = touch.location(in: header) }
+        return true
+    }
+
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         recognizer === tap
     }
 
     private func sheetPoint(_ recognizer: UIGestureRecognizer) -> (xMm: Double, yMm: Double) {
-        let point = recognizer.location(in: grid)
+        let point = grid.pagePoint(recognizer.location(in: grid))
         return (point.x / grid.scale, point.y / grid.scale)
     }
 
@@ -646,6 +728,14 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
 
     @objc private func headerTapped(_ recognizer: UITapGestureRecognizer) {
         guard editing, let header = recognizer.view as? SheetHeaderView, let sheet else { return }
+        // A double tap on a selected column's edge fits its width
+        if header.columns, let edge = edge(header, at: recognizer.location(in: header)) {
+            if let last = edgeTap, last.index == edge.index, Date().timeIntervalSince(last.time) < 0.35 {
+                edgeTap = nil
+                return change(columns: true, edge.index) { try $0.autoFitColumns() }
+            }
+            edgeTap = (edge.index, Date())
+        }
         let index = headerIndex(recognizer, header)
         let whole = header.columns ? sheet.isWholeColumns && (sheet.c1...sheet.c2).contains(index)
             : sheet.isWholeRows && (sheet.r1...sheet.r2).contains(index)
@@ -658,6 +748,9 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
 
     @objc private func headerDragged(_ recognizer: UIPanGestureRecognizer) {
         guard editing, let header = recognizer.view as? SheetHeaderView else { return }
+        if resizing != nil || recognizer.state == .began && !isTypingFormula, let started = resizing ?? edge(header, at: headerTouch) {
+            return resize(header, started, recognizer)
+        }
         let index = headerIndex(recognizer, header)
         switch recognizer.state {
         case .began:
@@ -670,6 +763,70 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
             selectHeaders(header.columns, anchor.col, index)
         default:
             dragAnchor = nil
+        }
+    }
+
+    /// A selected column's or row's end near a point of its header, where dragging resizes it,
+    /// as in Numbers: dragging elsewhere selects (rows are too short to tell an edge from a row)
+    private func edge(_ header: SheetHeaderView, at point: CGPoint) -> (index: Int, start: CGFloat, end: CGFloat)? {
+        let position = header.columns ? point.x : point.y
+        return header.items.filter { header.selected?.contains($0.index) == true && $0.end - $0.start > 1 && abs($0.end - position) < 10 }
+            .min { abs($0.end - position) < abs($1.end - position) }
+    }
+
+    /// Dragging a column's or row's end: the header and a line show the new size, which is set at the end
+    private func resize(_ header: SheetHeaderView, _ edge: (index: Int, start: CGFloat, end: CGFloat), _ recognizer: UIPanGestureRecognizer) {
+        let translation = recognizer.translation(in: header)
+        // From its size, not its extent in the header: a frozen pane can cover a part of it
+        let edges = header.columns ? geometry.cols : geometry.rows, pointsPerMm = grid.scale * canvas.zoomScale
+        let size = edges[min(edge.index + 1, edges.count - 1)] - edges[min(edge.index, edges.count - 1)]
+        // At least about a millimeter
+        let mm = max(size + Double((header.columns ? translation.x : translation.y) / pointsPerMm), 1)
+        let end = edge.end + CGFloat(mm - size) * pointsPerMm
+        switch recognizer.state {
+        case .began, .changed:
+            resizing = edge
+            cellMenu.dismissMenu()
+            header.resize = (edge.index, end - edge.end)
+            let view = editor.view!, line = 1 / (view.window?.screen.scale ?? 2)
+            if header.columns {
+                let x = header.convert(CGPoint(x: end, y: 0), to: view).x
+                resizeGuide.frame = CGRect(x: x - line, y: header.frame.minY, width: 2 * line, height: tabsBar.frame.minY - header.frame.minY)
+            } else {
+                let y = header.convert(CGPoint(x: 0, y: end), to: view).y
+                resizeGuide.frame = CGRect(x: header.frame.minX, y: y - line, width: canvas.frame.maxX - header.frame.minX, height: 2 * line)
+            }
+            resizeGuide.isHidden = false
+        default:
+            resizing = nil
+            header.resize = nil
+            resizeGuide.isHidden = true
+            guard recognizer.state == .ended else { return }
+            change(columns: header.columns, edge.index) { header.columns ? try $0.setColumnWidth(mm) : try $0.setRowHeight(mm) }
+        }
+    }
+
+    /// Changes a column or row: the selected ones when it is one of them, else only it (the
+    /// selection stays)
+    private func change(columns: Bool, _ index: Int, _ command: @escaping (EditorSession) throws -> EditorState) {
+        guard let sheet else { return }
+        enterTyped()
+        let selected = columns ? sheet.isWholeColumns && (sheet.c1...sheet.c2).contains(index)
+            : sheet.isWholeRows && (sheet.r1...sheet.r2).contains(index)
+        // From the active cell to the opposite corner, as it was
+        let corner = (col: sheet.col == sheet.c1 ? sheet.c2 : sheet.c1, row: sheet.row == sheet.r1 ? sheet.r2 : sheet.r1)
+        run { session in
+            if selected { return try command(session) }
+            _ = columns ? try session.selectColumns(c1: index, c2: index) : try session.selectRows(r1: index, r2: index)
+            let changed = try command(session)
+            // What changed comes along with the selection's state
+            var state = try session.selectCells(c1: sheet.col, r1: sheet.row, c2: corner.col, r2: corner.row)
+            if state.sheet?.geometry == nil { state.sheet?.geometry = changed.sheet?.geometry }
+            state.dirtyPages.formUnion(changed.dirtyPages)
+            state.layoutChanged = state.layoutChanged || changed.layoutChanged
+            // A refusal (a protected sheet) shows
+            if state.sheet?.warning == nil { state.sheet?.warning = changed.sheet?.warning }
+            return state
         }
     }
 
@@ -740,6 +897,16 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         }
         var actions = [before, after, delete, hide, show]
         if columns { actions.append(action(String(localized: "Fit Width"), "arrow.left.and.right") { try $0.autoFitColumns() }) }
+        // Freezes up to the selected ones, keeping the other direction's
+        let frozen = columns ? sheet.frozenCol : sheet.frozenRow
+        let freeze = frozen > 0
+            ? action(columns ? String(localized: "Unfreeze Columns") : String(localized: "Unfreeze Rows"), "snowflake.slash") { session in
+                columns ? try session.freezePanes(col: 0, row: sheet.frozenRow) : try session.freezePanes(col: sheet.frozenCol, row: 0)
+            }
+            : action(columns ? String(localized: "Freeze Columns") : String(localized: "Freeze Rows"), "snowflake") { session in
+                columns ? try session.freezePanes(col: last + 1, row: sheet.frozenRow) : try session.freezePanes(col: sheet.frozenCol, row: last + 1)
+            }
+        actions.append(freeze)
         return UIMenu(children: actions)
     }
 
@@ -822,6 +989,9 @@ final class SheetEditor: NSObject, UIGestureRecognizerDelegate, UITextFieldDeleg
         let name = sheet.sheets[index].name
         var actions = [UIAction(title: String(localized: "Rename"), image: UIImage(systemName: "pencil")) { [weak self] _ in
             self?.rename(name)
+        }, UIAction(title: String(localized: "Duplicate"), image: UIImage(systemName: "plus.square.on.square")) { [weak self] _ in
+            self?.enterTyped()
+            self?.run { try $0.duplicateSheet() }
         }]
         if position > 0 {
             actions.append(UIAction(title: String(localized: "Move Left"), image: UIImage(systemName: "arrow.left")) { [weak self] _ in

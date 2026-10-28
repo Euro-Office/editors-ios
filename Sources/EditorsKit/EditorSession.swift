@@ -867,7 +867,7 @@ public final class EditorSession {
         return try state()
     }
 
-    private func command(_ script: String) throws -> EditorState {
+    func command(_ script: String) throws -> EditorState {
         try EditorState.parse(execute("try { \(script); } catch (e) { eoEngine.reportError(e); } eoEngine.getState()"))
     }
 }
