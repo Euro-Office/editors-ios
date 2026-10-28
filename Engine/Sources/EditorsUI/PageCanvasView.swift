@@ -33,7 +33,16 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     private(set) var state: EditorState?
     var editing = false {
         didSet {
-            if editing { becomeFirstResponder() } else { resignFirstResponder() }
+            if editing {
+                becomeFirstResponder()
+                // The paragraph at the cursor, for the keyboard
+                run { try $0.state() }
+            } else {
+                resignFirstResponder()
+                textContext = nil
+                markedRange = nil
+                updateSelectionDisplay()
+            }
             updateUndo()
             updateOverlays()
             spellCheck(editing)
@@ -55,17 +64,21 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     private let selectionLayer = CAShapeLayer()
     private let drawingsLayer = CAShapeLayer()
 
-    // The keyboard's marked text (see PageCanvasView+TextInput)
-    var markedText = ""
-    var markedSelection = NSRange(location: 0, length: 0)
-    var composing = false
+    // The keyboard's paragraph and marked text (see PageCanvasView+TextInput)
+    var textContext: TextContext?
+    var keyboardCommands = 0
+    var markedRange: NSRange?
     weak var inputDelegate: UITextInputDelegate?
     lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
     var markedTextStyle: [NSAttributedString.Key: Any]?
-    // ponytail: the keyboard doesn't see the document's text, so it can't correct, capitalize or
-    // predict; turn these on with a text model (the text around the cursor from the engine)
-    var autocorrectionType = UITextAutocorrectionType.no
-    var autocapitalizationType = UITextAutocapitalizationType.none
+    let textInteraction = UITextInteraction(for: .editable)
+    let longPress = UILongPressGestureRecognizer()
+    let noKeyboard = UIView()
+    var showsKeyboard = true
+    // sdkjs replaces quotes and dashes itself, and the engine underlines misspelled words
+    // ponytail: no inline predictions, they would need the marked text's attributes drawn
+    var autocorrectionType = UITextAutocorrectionType.default
+    var autocapitalizationType = UITextAutocapitalizationType.sentences
     var spellCheckingType = UITextSpellCheckingType.no
     var smartQuotesType = UITextSmartQuotesType.no
     var smartDashesType = UITextSmartDashesType.no
@@ -94,6 +107,8 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         addGestures()
         addInteraction(editMenu)
         addInteraction(findInteraction)
+        addTextInteraction()
+        accessibilityIdentifier = "editor.canvas"
         NotificationCenter.default.addObserver(self, selector: #selector(dropHiddenBases),
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         engineUndoManager.perform = { [weak self] undo in
@@ -157,8 +172,15 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { contentView }
 
+    /// The zoom in percent, for UI tests
+    override var accessibilityValue: String? {
+        get { "\(Int((zoomScale * 100).rounded()))%" }
+        set {}
+    }
+
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         updateOverlays()
+        updateSelectionDisplay(selectionChanged: false)
         updatePages()
         #if DEBUG
         scrollForChecks()
@@ -177,17 +199,24 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     // MARK: - Engine
 
     /// Runs a command on the engine's thread, then shows the state it returns and calls `then`.
-    /// `edit`: the command changes the document; `reveal`: scroll the cursor into view.
-    func run(edit: Bool = false, reveal: Bool = false, _ command: @escaping (EditorSession) throws -> EditorState,
-             then: ((EditorState) -> Void)? = nil) {
+    /// `edit`: the command changes the document; `reveal`: scroll the cursor into view; `keyboard`:
+    /// the keyboard sent it (see PageCanvasView+TextInput). While editing, the paragraph at the
+    /// cursor comes along for the keyboard.
+    func run(edit: Bool = false, reveal: Bool = false, keyboard: Bool = false,
+             _ command: @escaping (EditorSession) throws -> EditorState, then: ((EditorState) -> Void)? = nil) {
+        let withText = editing || keyboard
         EngineThread.shared.async { [weak self, session, document] in
-            guard let state = try? command(session) else { return }
-            let pageSizes = state.layoutChanged ? (0..<document.pageCount).map { document.pageSize(at: $0) } : nil
+            let state = try? command(session)
+            let context = withText ? (try? session.textContext()) ?? nil : nil
+            let pageSizes = state?.layoutChanged == true ? (0..<document.pageCount).map { document.pageSize(at: $0) } : nil
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.apply(state, pageSizes: pageSizes, edited: edit)
-                if reveal { self.revealCaret() }
-                then?(state)
+                if let state {
+                    self.apply(state, pageSizes: pageSizes, edited: edit)
+                    if reveal { self.revealCaret() }
+                }
+                if withText { self.received(context, keyboard: keyboard) }
+                if let state { then?(state) }
             }
         }
     }
@@ -268,7 +297,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         scrollRectToVisible(contentView.convert(caret, to: self).insetBy(dx: -24, dy: -32), animated: false)
     }
 
-    private func updateOverlays() {
+    func updateOverlays() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let tint = tintColor.cgColor
@@ -279,8 +308,10 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         drawingsLayer.strokeColor = tint
         drawingsLayer.lineWidth = lineWidth / 2
 
+        // UITextInteraction draws the cursor and the selection in text the keyboard sees
+        let systemDraws = textContext != nil
         let caret = CGMutablePath()
-        if let (top, bottom) = caretLine {
+        if !systemDraws, let (top, bottom) = caretLine {
             caret.move(to: top)
             caret.addLine(to: bottom)
         }
@@ -289,7 +320,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             blink()
         }
         // Find selects its matches, also while viewing
-        selectionLayer.path = polygons(editing || state?.search != nil ? (state?.selection ?? []).map { ($0.page, $0.points) } : [])
+        selectionLayer.path = polygons(editing && !systemDraws || state?.search != nil ? (state?.selection ?? []).map { ($0.page, $0.points) } : [])
         drawingsLayer.path = polygons(editing ? (state?.drawings ?? []).map { ($0.page, $0.points) } : [])
         CATransaction.commit()
     }
@@ -306,7 +337,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
         caretLayer.add(animation, forKey: "blink")
     }
 
-    private func polygons(_ areas: [(page: Int, points: [Double])]) -> CGPath {
+    func polygons(_ areas: [(page: Int, points: [Double])]) -> CGPath {
         let path = CGMutablePath()
         for area in areas {
             let corners = stride(from: 0, to: area.points.count - 1, by: 2).compactMap {
