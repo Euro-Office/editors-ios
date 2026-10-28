@@ -808,30 +808,35 @@ public enum PdfMarkupKind: String {
     case highlight, underline, strikeout
 }
 
-/// The PDF editor's state: freehand drawing is on (`ink`); the selected annotation (`annotation`
-/// its sdkjs type, nil for none); text of the page is selected (`textSelected`, to mark it up);
-/// a text box or text in it is (`textBox`, formatted as in presentations); the text of the current
-/// page can be made editable (`canEditPage`, `EditorSession.editPage`); pictures, shapes or text
-/// boxes are selected (`drawing`: filled, outlined and arranged as in the other editors).
+/// The PDF editor's state: freehand drawing is on (`ink`), erasing ink (`inkEraser`); the
+/// selected annotation (`annotation` its sdkjs type, nil for none); text of the page is selected
+/// (`textSelected`, to mark it up); a text box or text in it is (`textBox`, formatted as in
+/// presentations); the text of the current page can be made editable (`canEditPage`,
+/// `EditorSession.editPage`); pictures, shapes or text boxes are selected (`drawing`: filled,
+/// outlined and arranged as in the other editors); the combo box or list box being filled (`field`).
 public struct PdfState: Equatable, Decodable {
     public var ink: Bool
+    public var inkEraser = false
     public var annotation: Int?
     public var textSelected: Bool
     public var textBox = false
     public var canEditPage = false
     public var drawing = false
+    public var field: PdfChoiceField?
 
-    public init(ink: Bool, annotation: Int?, textSelected: Bool, textBox: Bool = false, canEditPage: Bool = false, drawing: Bool = false) {
-        self.ink = ink; self.annotation = annotation; self.textSelected = textSelected
-        self.textBox = textBox; self.canEditPage = canEditPage; self.drawing = drawing
+    public init(ink: Bool, inkEraser: Bool = false, annotation: Int?, textSelected: Bool, textBox: Bool = false, canEditPage: Bool = false,
+                drawing: Bool = false, field: PdfChoiceField? = nil) {
+        self.ink = ink; self.inkEraser = inkEraser; self.annotation = annotation; self.textSelected = textSelected
+        self.textBox = textBox; self.canEditPage = canEditPage; self.drawing = drawing; self.field = field
     }
 
     public init(from decoder: Decoder) throws {
         let json = try decoder.object()
         let annotation = try? json.nestedContainer(keyedBy: JSONKey.self, forKey: JSONKey("annotation"))
         self.init(
-            ink: json.opt("ink", false), annotation: annotation.map { $0.opt("type", 0) }, textSelected: json.opt("textSelected", false),
-            textBox: json.opt("textBox", false), canEditPage: json.opt("canEditPage", false), drawing: json.opt("drawing", false)
+            ink: json.opt("ink", false), inkEraser: json.opt("inkEraser", false), annotation: annotation.map { $0.opt("type", 0) },
+            textSelected: json.opt("textSelected", false), textBox: json.opt("textBox", false), canEditPage: json.opt("canEditPage", false),
+            drawing: json.opt("drawing", false), field: try json.object("field")
         )
     }
 }
@@ -841,10 +846,14 @@ public enum PdfAnnotationType {
     public static let note = 0, freeText = 2, highlight = 8, ink = 14
 }
 
-/// A combo box being filled (`EditorSession.pdfChoiceField`): its options, its rectangle on
-/// `page` in mm from the top left as left, top, right, bottom.
+/// A combo box or list box being filled (`PdfState.field`): its options and those chosen
+/// (`EditorSession.selectPdfFieldOption`), its rectangle on `page` in mm from the top left.
 public struct PdfChoiceField: Equatable, Decodable {
-    public var id: String, page: Int, options: [String], rect: [Double]
+    public enum Kind: String, Decodable { case comboBox, listBox }
+
+    public var id: String, type: Kind, page: Int
+    public var x: Double, y: Double, width: Double, height: Double
+    public var options: [String], selected: [Int]
 }
 
 /// A place in the document to show: a link or an entry of the contents was followed.

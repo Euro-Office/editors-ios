@@ -424,6 +424,9 @@ public final class EditorSession {
         try command("eoEngine.startInk(\(JSON.quote(color)), \(widthMm), \(opacity))")
     }
 
+    /// Erasing ink: touches delete the ink annotations they cross, until `stopInk`.
+    public func startInkEraser() throws -> EditorState { try command("eoEngine.startInkEraser()") }
+
     public func stopInk() throws -> EditorState { try command("eoEngine.stopInk()") }
 
     /// A text box (free text annotation) centered on (`xMm`, `yMm`) of `page`, with the cursor in it.
@@ -457,37 +460,17 @@ public final class EditorSession {
         try command("eoEngine.placeImage(\(JSON.quote(name)), \(width), \(height), \(page), \(xMm), \(yMm), \(widthMm), \(heightMm))")
     }
 
-    // MARK: - PDFs: sdkjs' API directly, until pdf.js has these commands (move them there)
+    /// Chooses the option at `index` in the combo box or list box being filled (`PdfState.field`).
+    public func selectPdfFieldOption(_ index: Int) throws -> EditorState { try command("eoEngine.selectFieldOption(\(index))") }
 
-    /// Fields are filled, not designed: sdkjs' PDF editor edits the fields themselves (and draws
-    /// their names) while it can edit (`canEdit`). Annotations can still be added.
-    public func setPdfFormFilling() throws -> EditorState {
-        try command("Asc.editor.asc_setRestriction(Asc.c_oAscRestrictionType.OnlyForms); Asc.editor.DocumentRenderer.onUpdatePages()")
-    }
+    /// Inserts a blank page at `index` (its size the one before's), shown with `navigate`.
+    public func insertPdfPage(at index: Int) throws -> EditorState { try command("eoEngine.insertPage(\(index))") }
 
-    /// The combo box being filled (its options to choose from), nil if none is.
-    public func pdfChoiceField() -> PdfChoiceField? {
-        try? JSON.decode(PdfChoiceField.self, execute("""
-            (function () {
-                var field = Asc.editor.getPDFDoc().activeForm;
-                if (!field || field.GetType() !== AscPDF.FIELD_TYPES.combobox || field.IsReadOnly()) return "null";
-                var rect = field.GetRect(), mm = 25.4 / 72;
-                return JSON.stringify({ "id": String(field.GetId()), "page": field.GetPage(), "options": field.GetOptions().map(function (option) {
-                    return Array.isArray(option) ? String(option[0]) : String(option);
-                }), "rect": [rect[0] * mm, rect[1] * mm, rect[2] * mm, rect[3] * mm] });
-            })()
-            """))
-    }
+    /// Deletes the page at `index`, not the last one.
+    public func deletePdfPage(_ index: Int) throws -> EditorState { try command("eoEngine.deletePage(\(index))") }
 
-    /// Chooses the option at `index` in the combo box being filled.
-    public func selectPdfChoice(_ index: Int) throws -> EditorState {
-        try command("Asc.editor.asc_SelectPDFFormListItem(\"\(index)\"); Asc.editor.DocumentRenderer.onUpdatePages()")
-    }
-
-    /// Inserts a blank page at `index` (its size the one before's).
-    public func insertPdfPage(at index: Int) throws -> EditorState { try command("Asc.editor.asc_AddPage(\(index))") }
-
-    public func deletePdfPage(_ index: Int) throws -> EditorState { try command("Asc.editor.asc_RemovePage([\(index)])") }
+    /// Turns the page at `index` clockwise by `angle` (90, 180, 270).
+    public func rotatePdfPage(_ index: Int, angle: Int) throws -> EditorState { try command("eoEngine.rotatePage(\(index), \(angle))") }
 
     // MARK: - Charts (all editors)
 

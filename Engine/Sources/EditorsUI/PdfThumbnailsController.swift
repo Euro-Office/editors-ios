@@ -6,7 +6,7 @@ import EditorsEngine
 import UIKit
 
 /// A PDF's pages as thumbnails: a tap shows the page, its context menu inserts a blank page after
-/// it or deletes it (while editing). Rendered by the engine; drawn again with the pages.
+/// it, turns it or deletes it (while editing). Rendered by the engine; drawn again with the pages.
 final class PdfThumbnailsController: UICollectionViewController, UICollectionViewDelegateFlowLayout,
                                      UIAdaptivePresentationControllerDelegate {
 
@@ -111,7 +111,15 @@ final class PdfThumbnailsController: UICollectionViewController, UICollectionVie
             }
             delete.accessibilityIdentifier = "pdf.deletePage"
             if canvas.pageViews.count < 2 { delete.attributes.insert(.disabled) }
-            return UIMenu(children: [insert, delete])
+            let rotate = [("pdf.rotateLeft", String(localized: "Rotate Left"), "rotate.left", 270),
+                          ("pdf.rotateRight", String(localized: "Rotate Right"), "rotate.right", 90)].map { identifier, title, symbol, angle in
+                let action = UIAction(title: title, image: UIImage(systemName: symbol)) { [weak canvas] _ in
+                    canvas?.run(edit: true) { try $0.rotatePdfPage(page, angle: angle) }
+                }
+                action.accessibilityIdentifier = identifier
+                return action
+            }
+            return UIMenu(children: [insert, UIMenu(options: .displayInline, children: rotate), delete])
         })
     }
 

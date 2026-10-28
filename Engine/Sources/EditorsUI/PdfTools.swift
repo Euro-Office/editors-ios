@@ -105,7 +105,6 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         canvas.addSubview(inkResponder)
         inkResponder.canvas = canvas
         canvas.contentView.layer.addSublayer(strokeLayer)
-        canvas.run { try $0.setPdfFormFilling() }
         updateGestures()
     }
 
@@ -139,10 +138,7 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         if !state.shownComments.isEmpty {
             if addedNote { addedNote = false } else { showComments(state.shownComments) }
         }
-        EngineThread.shared.async { [weak self, session = canvas.session] in
-            let choice = session.pdfChoiceField()
-            DispatchQueue.main.async { self?.showChoice(choice) }
-        }
+        showChoice(pdf.field)
     }
 
     // MARK: - Markup, notes, text boxes
@@ -152,8 +148,19 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         return [UIMenu(options: .displayInline, children: markupActions(enabled: selected)),
                 UIMenu(options: .displayInline, children: [
                     action("pdf.textBox", String(localized: "Text Box"), "character.textbox") { $0.addTextBox() },
-                    action("pdf.note", String(localized: "Note"), "note.text") { $0.addNote() }
+                    action("pdf.note", String(localized: "Note"), "note.text") { $0.addNote() },
+                    UIMenu(title: String(localized: "Shape"), image: UIImage(systemName: "square.on.circle"), children: shapeActions())
                 ])]
+    }
+
+    /// The shapes of the other editors' insert popover, in the middle of the current page
+    private func shapeActions() -> [UIAction] {
+        InsertView.shapes.filter { $0.0 != "textRect" }.map { preset, symbol, title in
+            action("pdf.shape.\(preset)", title, symbol) { tools in
+                tools.setInk(false)
+                tools.canvas?.run(edit: true) { try $0.insertShape(preset) }
+            }
+        }
     }
 
     private func markupActions(enabled: Bool = true) -> [UIAction] {
@@ -245,25 +252,27 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
 
     // MARK: - Forms
 
-    /// A combo box's options to choose from, once when it is tapped
+    /// The options of a combo box or list box being filled, in a popover at the field, once
+    /// when it is tapped; a list box's stay open and show what the engine selected
     private func showChoice(_ choice: PdfChoiceField?) {
+        if let picker = editor.presentedViewController as? ChoicePicker {
+            if let choice, choice.id == picker.choice.id {
+                picker.choice = choice
+            } else {
+                picker.dismiss(animated: true)
+            }
+        }
         guard choice?.id != shownChoice else { return }
         shownChoice = choice?.id
-        guard let choice, let canvas, canvas.pageViews.indices.contains(choice.page), choice.rect.count == 4,
-              editor.presentedViewController == nil else { return }
+        guard let choice, let canvas, canvas.pageViews.indices.contains(choice.page), editor.presentedViewController == nil else { return }
         let page = canvas.pageViews[choice.page].frame, scale = pointsPerMm
-        let rect = CGRect(x: page.minX + choice.rect[0] * scale, y: page.minY + choice.rect[1] * scale,
-                          width: (choice.rect[2] - choice.rect[0]) * scale, height: (choice.rect[3] - choice.rect[1]) * scale)
-        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-        for (index, option) in choice.options.enumerated() {
-            sheet.addAction(UIAlertAction(title: option, style: .default) { [weak canvas] _ in
-                canvas?.run(edit: true) { try $0.selectPdfChoice(index) }
-            })
+        let picker = ChoicePicker(choice: choice) { [weak canvas] index in
+            canvas?.run(edit: true) { try $0.selectPdfFieldOption(index) }
         }
-        sheet.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-        sheet.popoverPresentationController?.sourceView = canvas.contentView
-        sheet.popoverPresentationController?.sourceRect = rect
-        editor.present(sheet, animated: true)
+        picker.popoverPresentationController?.sourceView = canvas.contentView
+        picker.popoverPresentationController?.sourceRect = CGRect(x: page.minX + choice.x * scale, y: page.minY + choice.y * scale,
+                                                                  width: choice.width * scale, height: choice.height * scale)
+        editor.present(picker, animated: true)
     }
 
     // MARK: - Ink
@@ -314,9 +323,10 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
 
     private var erasing: Bool { currentTool is PKEraserTool }
 
-    /// The picker's pen in the engine; the eraser and lasso don't draw
+    /// The picker's pen or eraser in the engine; the lasso doesn't draw
     private func applyTool() {
         guard inkOn, let canvas else { return }
+        if erasing { return canvas.run { try $0.startInkEraser() } }
         guard let ink = currentTool as? PKInkingTool else { return canvas.run { try $0.stopInk() } }
         let color = ink.color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
@@ -384,7 +394,7 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         CATransaction.commit()
     }
 
-    /// Sends the stroke to the engine in one script; the eraser deletes the ink annotations it touched
+    /// Sends the stroke to the engine in one script: the pen draws it, the eraser erases the ink it crosses
     private func finishStroke() {
         guard let canvas, let first = stroke.first, let start = canvas.target(at: first) else { return }
         let page = start.page
@@ -396,22 +406,7 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
             points.append((target.xMm, target.yMm))
         }
         stroke = []
-        if erasing {
-            // ponytail: erases the ink annotations at up to 12 points of the stroke
-            let samples = stride(from: 0, to: points.count, by: max(1, points.count / 12)).map { points[$0] }
-            drawStroke()
-            canvas.run(edit: true) { session in
-                var state = try session.state()
-                for (x, y) in samples {
-                    _ = try session.touch(.down, page: page, xMm: x, yMm: y)
-                    state = try session.touch(.up, page: page, xMm: x, yMm: y)
-                    if state.pdf?.annotation == PdfAnnotationType.ink { state = try session.deleteSelection() }
-                }
-                return state
-            }
-            return
-        }
-        guard currentTool is PKInkingTool else { return drawStroke() }
+        guard currentTool is PKInkingTool || erasing else { return drawStroke() }
         if points.count == 1 { points.append((points[0].0 + 0.1, points[0].1)) }
         let script = points.enumerated().map { index, point in
             "eoEngine.mouse(\(index == 0 ? 0 : index == points.count - 1 ? 2 : 1), \(page), \(point.0), \(point.1), 1, false, false);"
@@ -499,6 +494,51 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         sidebarWidth.constant = width
         UIView.animate(withDuration: 0.3, animations: { self.editor.view.layoutIfNeeded() }) { _ in completion?() }
     }
+}
+
+/// The options of a combo box or list box: a tap chooses one (a combo box's closes the list)
+private final class ChoicePicker: UITableViewController, UIPopoverPresentationControllerDelegate {
+    var choice: PdfChoiceField { didSet { tableView.reloadData() } }
+    private let onSelect: (Int) -> Void
+
+    init(choice: PdfChoiceField, onSelect: @escaping (Int) -> Void) {
+        self.choice = choice
+        self.onSelect = onSelect
+        super.init(style: .plain)
+        modalPresentationStyle = .popover
+        popoverPresentationController?.delegate = self
+        preferredContentSize = CGSize(width: 240, height: min(CGFloat(choice.options.count) * 44, 352))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.accessibilityIdentifier = "pdf.fieldOptions"
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "option")
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { choice.options.count }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "option", for: indexPath)
+        var content = cell.defaultContentConfiguration()
+        content.text = choice.options[indexPath.row]
+        cell.contentConfiguration = content
+        let selected = choice.selected.contains(indexPath.row)
+        cell.accessoryType = selected ? .checkmark : .none
+        cell.accessibilityTraits = selected ? [.button, .selected] : .button
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        onSelect(indexPath.row)
+        if choice.type == .comboBox { dismiss(animated: true) }
+    }
+
+    // A popover on iPhone too, next to the field
+    func adaptivePresentationStyle(for controller: UIPresentationController, traitCollection: UITraitCollection) -> UIModalPresentationStyle { .none }
 }
 
 /// Takes the first responder while the pen is on, so that the tool picker shows without the keyboard
