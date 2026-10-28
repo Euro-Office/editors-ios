@@ -5,8 +5,8 @@ import EditorsEngine
 import PDFKit
 import XCTest
 
-/// sdkjs' PDF editor on a generated form: marking up, drawing, notes and filling the fields are
-/// saved into the PDF (read back with PDFKit). Runs with the runtime in EO_RUNTIME_DIR.
+/// sdkjs' PDF editor on a generated form: marking up, drawing and erasing ink, notes, filling the
+/// fields, inserting and turning pages are saved into the PDF (read back with PDFKit). Runs with the runtime in EO_RUNTIME_DIR.
 final class PdfEditingTests: XCTestCase {
 
     func testMarkupInkFormsAndPagesAreSaved() throws {
@@ -23,7 +23,7 @@ final class PdfEditingTests: XCTestCase {
         XCTAssertEqual(0, document.open(path: source.path, tempDirectory: temp.appendingPathComponent("open").path,
                                         password: "", textEncoding: -1, textDelimiter: -1, language: "en"))
         let session = EditorSession(document: document)
-        XCTAssertNotNil(try session.setPdfFormFilling().pdf)
+        XCTAssertNotNil(try session.state().pdf)
         // pt from the bottom left to mm from the top left of the A4 page
         func tap(_ x: Double, _ y: Double) throws -> EditorState {
             _ = try session.touch(.down, page: 0, xMm: x * 25.4 / 72, yMm: (842 - y) * 25.4 / 72)
@@ -35,10 +35,17 @@ final class PdfEditingTests: XCTestCase {
         _ = try session.keyDown(9)
         _ = try tap(159, 661)
         _ = try tap(209, 621)
-        _ = try tap(290, 580)
-        let choice = try XCTUnwrap(session.pdfChoiceField(), "the combo box isn't active")
-        XCTAssertEqual(["Red", "Green", "Blue"], choice.options)
-        _ = try session.selectPdfChoice(2)
+        let combo = try XCTUnwrap(tap(290, 580).pdf?.field, "the combo box isn't active")
+        XCTAssertEqual(.comboBox, combo.type)
+        XCTAssertEqual(["Red", "Green", "Blue"], combo.options)
+        XCTAssertEqual([0], combo.selected)
+        XCTAssertEqual(150 * 25.4 / 72, combo.x, accuracy: 1)
+        XCTAssertEqual((842 - 590) * 25.4 / 72, combo.y, accuracy: 1)
+        XCTAssertEqual([2], try session.selectPdfFieldOption(2).pdf?.field?.selected)
+        let list = try XCTUnwrap(tap(200, 520).pdf?.field, "the list box isn't active")
+        XCTAssertEqual(.listBox, list.type)
+        XCTAssertEqual([1], try session.selectPdfFieldOption(1).pdf?.field?.selected)
+        XCTAssertNil(try tap(500, 300).pdf?.field)
 
         _ = try session.select(startPage: 0, startXMm: 25, startYMm: 27, endPage: 0, endXMm: 100, endYMm: 27)
         XCTAssertEqual(true, try session.state().pdf?.textSelected)
@@ -49,6 +56,19 @@ final class PdfEditingTests: XCTestCase {
             _ = try session.touch(action, page: 0, xMm: x, yMm: 150 + x / 10)
         }
         _ = try session.stopInk()
+        // A second stroke, erased where the eraser touches it
+        let inks = "String(Asc.editor.getPDFDoc().annots.filter(function (annot) { return annot.IsInk(); }).length)"
+        _ = try session.startInk(color: "0000FF", widthMm: 1, opacity: 1)
+        for (action, x) in [(TouchAction.down, 100.0), (.move, 120), (.up, 140)] {
+            _ = try session.touch(action, page: 0, xMm: x, yMm: 250)
+        }
+        XCTAssertEqual(true, try session.startInkEraser().pdf?.inkEraser)
+        XCTAssertEqual("2", session.execute(inks))
+        for (action, y) in [(TouchAction.down, 248.0), (.move, 250), (.up, 252)] {
+            _ = try session.touch(action, page: 0, xMm: 110, yMm: y)
+        }
+        XCTAssertEqual("1", session.execute(inks), "not erased")
+        XCTAssertEqual(false, try session.stopInk().pdf?.inkEraser)
 
         _ = try session.touch(.down, page: 0, xMm: 170, yMm: 200)
         _ = try session.touch(.up, page: 0, xMm: 170, yMm: 200)
@@ -59,19 +79,28 @@ final class PdfEditingTests: XCTestCase {
         XCTAssertTrue(added.layoutChanged)
         XCTAssertEqual(2, document.pageCount)
         XCTAssertTrue(try session.state().modified)
+        let size = document.pageSize(at: 1)
+        XCTAssertTrue(try session.rotatePdfPage(1, angle: 90).layoutChanged)
+        XCTAssertEqual(size.height, document.pageSize(at: 1).width, accuracy: 0.01)
+        XCTAssertTrue(try session.insertPdfPage(at: 2).layoutChanged)
+        _ = try session.deletePdfPage(2)
+        XCTAssertEqual(2, document.pageCount)
 
         let saved = temp.appendingPathComponent("saved.pdf")
         XCTAssertEqual(0, document.save(to: saved.path, extension: "pdf"))
         let pdf = try XCTUnwrap(PDFDocument(url: saved))
         XCTAssertEqual(2, pdf.pageCount)
+        XCTAssertEqual(90, pdf.page(at: 1)?.rotation)
         let annotations = try XCTUnwrap(pdf.page(at: 0)).annotations
         func widget(_ name: String) -> PDFAnnotation? { annotations.first { $0.fieldName == name } }
         XCTAssertEqual("Ada Lovelace", widget("name")?.widgetStringValue)
         XCTAssertEqual(.onState, widget("agree")?.buttonWidgetState)
         XCTAssertEqual("Blue", widget("color")?.widgetStringValue)
+        XCTAssertEqual("Banana", widget("fruit")?.widgetStringValue)
         XCTAssertEqual(.onState, annotations.last { $0.fieldName == "size" }?.buttonWidgetState)
         let types = Set(annotations.compactMap(\.type))
         XCTAssertTrue(types.isSuperset(of: ["Highlight", "Ink", "Text"]), "annotations: \(types)")
+        XCTAssertEqual(1, annotations.filter { $0.type == "Ink" }.count, "the erased ink is saved")
         XCTAssertEqual("A note", annotations.first { $0.type == "Text" }?.contents)
     }
 }

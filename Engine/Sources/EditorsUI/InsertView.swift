@@ -21,7 +21,7 @@ struct InsertView: View {
     @State private var columns = 3
     @State private var photo: PhotosPickerItem?
 
-    private static let shapes: [(String, String, String)] = [
+    static let shapes: [(String, String, String)] = [
         ("rect", "rectangle", String(localized: "Rectangle")), ("roundRect", "rectangle.roundedtop", String(localized: "Rounded Rectangle")),
         ("ellipse", "circle", String(localized: "Oval")), ("triangle", "triangle", String(localized: "Triangle")),
         ("diamond", "diamond", String(localized: "Diamond")), ("hexagon", "hexagon", String(localized: "Hexagon")),
