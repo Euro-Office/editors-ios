@@ -141,6 +141,8 @@ public final class EditorViewController: UIDocumentViewController {
         redoButton.isHidden = !editing
         editButtonItem.accessibilityIdentifier = editing ? "editor.done" : "editor.edit"
         inspector.setEditing(editing)
+        // Narrow bars have no room for the title next to insert, format and Done while editing, as in Pages
+        navigationItem.titleView = editing && traitCollection.horizontalSizeClass == .compact ? UIView() : nil
     }
 
     private func open() {
@@ -226,7 +228,12 @@ public final class EditorViewController: UIDocumentViewController {
         // ponytail: laid out once per document, a size class change (split view) keeps the layout
         navigationItem.centerItemGroups = (compact ? [redoButton.creatingFixedGroup()] : [])
             + [findButton.creatingMovableGroup(customizationIdentifier: "find")]
-        navigationItem.trailingItemGroups = [.fixedGroup(items: editable ? [inspector.insertButton, inspector.formatButton, editButtonItem] : [readOnlyButton])]
+        // Done in its own group: in narrow bars the system moves insert and format into the overflow menu before it
+        navigationItem.trailingItemGroups = editable
+            ? [inspector.insertButton.creatingOptionalGroup(customizationIdentifier: "insert"),
+               inspector.formatButton.creatingOptionalGroup(customizationIdentifier: "format"),
+               .fixedGroup(items: [editButtonItem])]
+            : [.fixedGroup(items: [readOnlyButton])]
     }
 
     // MARK: - Title menu: export and print
