@@ -94,8 +94,6 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         strokeLayer.zPosition = 1
     }
 
-    var isAttached: Bool { canvas != nil }
-
     /// Takes over a PDF's canvas: its fields are filled from now on
     func attach(_ canvas: PageCanvasView) {
         self.canvas = canvas
@@ -111,10 +109,12 @@ final class PdfTools: NSObject, PKToolPickerObserver, UIPencilInteractionDelegat
         updateGestures()
     }
 
-    func detach() {
+    /// For the next document: the pen and the thumbnails go, and the sidebar's guide with them
+    func remove() {
         setInk(false)
         hideThumbnails()
         canvas = nil
+        sidebarGuide.owningView?.removeLayoutGuide(sidebarGuide)
     }
 
     func setEditing(_ editing: Bool) {

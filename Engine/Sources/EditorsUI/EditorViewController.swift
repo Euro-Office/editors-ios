@@ -8,8 +8,9 @@ import UniformTypeIdentifiers
 
 /// Shows a document of the app, as UIDocumentViewController: the title with its menu (rename,
 /// duplicate, move, export, print), undo and redo, and on iOS 18 the launch view while no document
-/// is open. Edit edits documents, spreadsheets (see SheetEditor) and presentations in formats the
-/// engine can write (`writableFormats`), others stay read-only. Present it in a navigation controller.
+/// is open. Edit edits documents, spreadsheets (see SheetEditor), presentations (SlidesController)
+/// and PDFs (PdfTools) in formats the engine can write (`writableFormats`), others stay read-only.
+/// Present it in a navigation controller.
 ///
 /// The app saves: `onChange` tells it of changes, it writes with `save(to:)` (the document's
 /// `writeContents`), and when the user leaves the document `onClose` lets it save a last time and
@@ -34,8 +35,8 @@ public final class EditorViewController: UIDocumentViewController {
     private var canvas: PageCanvasView?
     private var sheetEditor: SheetEditor?
     private var slides: SlidesController?
+    private var pdfTools: PdfTools?
     private lazy var inspector = EditorInspector(editor: self)
-    private lazy var pdfTools = PdfTools(editor: self)
     private lazy var backButton = UIBarButtonItem(
         title: String(localized: "Documents"), image: UIImage(systemName: "chevron.backward"),
         primaryAction: UIAction { [weak self] _ in self?.leave() })
@@ -129,7 +130,8 @@ public final class EditorViewController: UIDocumentViewController {
         sheetEditor = nil
         slides?.remove()
         slides = nil
-        pdfTools.detach()
+        pdfTools?.remove()
+        pdfTools = nil
         setEditing(false, animated: false)
         navigationItem.leadingItemGroups = []
         navigationItem.centerItemGroups = []
@@ -146,13 +148,13 @@ public final class EditorViewController: UIDocumentViewController {
         canvas?.editing = editing && sheetEditor == nil
         sheetEditor?.setEditing(editing)
         slides?.editing = editing
+        pdfTools?.setEditing(editing)
         // Takes Command-F while the canvas doesn't take the keyboard
         if !editing { becomeFirstResponder() }
         undoButton.isHidden = !editing
         redoButton.isHidden = !editing
         editButtonItem.accessibilityIdentifier = editing ? "editor.done" : "editor.edit"
         inspector.setEditing(editing)
-        pdfTools.setEditing(editing)
         // Narrow bars have no room for the title next to insert, format and Done while editing, as in Pages
         navigationItem.titleView = editing && traitCollection.horizontalSizeClass == .compact ? UIView() : nil
     }
@@ -200,29 +202,30 @@ public final class EditorViewController: UIDocumentViewController {
         view.addSubview(canvas)
         // Down to the keyboard, so that the cursor can be scrolled above it
         view.keyboardLayoutGuide.usesBottomSafeArea = false
-        let slides = state.currentPage >= 0 ? SlidesController(editor: self, canvas: canvas) : nil
+        // What a kind adds: the sheet's formula bar, headers and tabs, the slide navigator, the PDF's
+        // tools; the navigator or the PDF's thumbnails are at the leading edge
+        sheetEditor = state.sheet != nil ? SheetEditor(editor: self, canvas: canvas, model: inspector.model) : nil
+        slides = state.currentPage >= 0 ? SlidesController(editor: self, canvas: canvas) : nil
+        pdfTools = state.pdf != nil ? PdfTools(editor: self) : nil
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
-            canvas.leadingAnchor.constraint(equalTo: slides?.canvasLeading ?? pdfTools.sidebarGuide.trailingAnchor),
+            canvas.leadingAnchor.constraint(equalTo: slides?.canvasLeading ?? pdfTools?.sidebarGuide.trailingAnchor ?? view.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: inspector.sidebarGuide.leadingAnchor),
             canvas.bottomAnchor.constraint(equalTo: slides?.canvasBottom ?? view.keyboardLayoutGuide.topAnchor)
         ])
-        self.slides = slides
         canvas.onState = { [weak self] state, edited in self?.update(state, edited: edited) }
         self.canvas = canvas
-        if state.sheet != nil { sheetEditor = SheetEditor(editor: self, canvas: canvas, model: inspector.model) }
         // The bars' blur follows the canvas, which isn't the root view
         setContentScrollView(canvas)
         canvas.apply(state)
         inspector.attach(canvas)
-        if state.pdf != nil { pdfTools.attach(canvas) }
+        pdfTools?.attach(canvas)
 
         let editable = writableFormats.contains(format)
         exportFormats = state.pdf != nil ? [] : state.sheet != nil ? ["pdf", "xlsx", "ods", "csv"]
             : UTType(filenameExtension: format)?.conforms(to: .presentation) == true ? ["pdf", "pptx", "odp"]
             : ["pdf", "docx", "odt", "rtf", "txt"]
         layOutBar(editable: editable)
-        if let slides { navigationItem.trailingItemGroups.insert(slides.playButton.creatingOptionalGroup(customizationIdentifier: "play"), at: 0) }
         if editable {
             setEditing(startsEditing, animated: false)
         } else {
@@ -244,16 +247,17 @@ public final class EditorViewController: UIDocumentViewController {
         // ponytail: laid out once per document, a size class change (split view) keeps the layout
         navigationItem.centerItemGroups = (compact ? [redoButton.creatingFixedGroup()] : [])
             + [findButton.creatingMovableGroup(customizationIdentifier: "find")]
-            + (pdfTools.isAttached ? [pdfTools.thumbnailsButton.creatingMovableGroup(customizationIdentifier: "pages")] : [])
-        // Done in its own group: in narrow bars the system moves insert and format into the overflow menu before it
-        let tools = pdfTools.isAttached
-            ? [pdfTools.markupButton.creatingOptionalGroup(customizationIdentifier: "markup"),
-               pdfTools.inkButton.creatingOptionalGroup(customizationIdentifier: "ink")]
-            : [inspector.insertButton.creatingOptionalGroup(customizationIdentifier: "insert"),
-               inspector.formatButton.creatingOptionalGroup(customizationIdentifier: "format")]
-        navigationItem.trailingItemGroups = editable
+            + (pdfTools.map { [$0.thumbnailsButton.creatingMovableGroup(customizationIdentifier: "pages")] } ?? [])
+        // PDFs are marked up and drawn on, the other kinds get insert and format; presentations also Play
+        let tools = pdfTools.map { [$0.markupButton.creatingOptionalGroup(customizationIdentifier: "markup"),
+                                    $0.inkButton.creatingOptionalGroup(customizationIdentifier: "ink")] }
+            ?? [inspector.insertButton.creatingOptionalGroup(customizationIdentifier: "insert"),
+                inspector.formatButton.creatingOptionalGroup(customizationIdentifier: "format")]
+        let play = slides.map { [$0.playButton.creatingOptionalGroup(customizationIdentifier: "play")] } ?? []
+        // Done in its own group: in narrow bars the system moves the optional groups into the overflow menu before it
+        navigationItem.trailingItemGroups = play + (editable
             ? tools + [.fixedGroup(items: [editButtonItem])]
-            : [.fixedGroup(items: [readOnlyButton])]
+            : [.fixedGroup(items: [readOnlyButton])])
     }
 
     // MARK: - Title menu: export and print
@@ -383,7 +387,7 @@ public final class EditorViewController: UIDocumentViewController {
         inspector.update(state)
         sheetEditor?.update(state, edited: edited)
         slides?.update(state)
-        pdfTools.update(state)
+        pdfTools?.update(state)
         if edited && state.modified { onChange?() }
     }
 
