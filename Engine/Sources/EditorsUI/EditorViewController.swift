@@ -33,6 +33,7 @@ public final class EditorViewController: UIDocumentViewController {
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private var canvas: PageCanvasView?
     private var sheetEditor: SheetEditor?
+    private var slides: SlidesController?
     private lazy var inspector = EditorInspector(editor: self)
     private lazy var backButton = UIBarButtonItem(
         title: String(localized: "Documents"), image: UIImage(systemName: "chevron.backward"),
@@ -125,6 +126,8 @@ public final class EditorViewController: UIDocumentViewController {
         canvas = nil
         sheetEditor?.remove()
         sheetEditor = nil
+        slides?.remove()
+        slides = nil
         setEditing(false, animated: false)
         navigationItem.leadingItemGroups = []
         navigationItem.centerItemGroups = []
@@ -140,6 +143,7 @@ public final class EditorViewController: UIDocumentViewController {
         // Spreadsheets take the keyboard in their formula bar
         canvas?.editing = editing && sheetEditor == nil
         sheetEditor?.setEditing(editing)
+        slides?.editing = editing
         // Takes Command-F while the canvas doesn't take the keyboard
         if !editing { becomeFirstResponder() }
         undoButton.isHidden = !editing
@@ -193,12 +197,14 @@ public final class EditorViewController: UIDocumentViewController {
         view.addSubview(canvas)
         // Down to the keyboard, so that the cursor can be scrolled above it
         view.keyboardLayoutGuide.usesBottomSafeArea = false
+        let slides = state.currentPage >= 0 ? SlidesController(editor: self, canvas: canvas) : nil
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
-            canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            canvas.leadingAnchor.constraint(equalTo: slides?.canvasLeading ?? view.leadingAnchor),
             canvas.trailingAnchor.constraint(equalTo: inspector.sidebarGuide.leadingAnchor),
-            canvas.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+            canvas.bottomAnchor.constraint(equalTo: slides?.canvasBottom ?? view.keyboardLayoutGuide.topAnchor)
         ])
+        self.slides = slides
         canvas.onState = { [weak self] state, edited in self?.update(state, edited: edited) }
         self.canvas = canvas
         if state.sheet != nil { sheetEditor = SheetEditor(editor: self, canvas: canvas, model: inspector.model) }
@@ -213,6 +219,7 @@ public final class EditorViewController: UIDocumentViewController {
             : UTType(filenameExtension: format)?.conforms(to: .presentation) == true ? ["pdf", "pptx", "odp"]
             : ["pdf", "docx", "odt", "rtf", "txt"]
         layOutBar(editable: editable)
+        if let slides { navigationItem.trailingItemGroups.insert(slides.playButton.creatingOptionalGroup(customizationIdentifier: "play"), at: 0) }
         if editable {
             setEditing(startsEditing, animated: false)
         } else {
@@ -368,6 +375,7 @@ public final class EditorViewController: UIDocumentViewController {
         redoButton.isEnabled = state.toolbar.canRedo
         inspector.update(state)
         sheetEditor?.update(state, edited: edited)
+        slides?.update(state)
         if edited && state.modified { onChange?() }
     }
 

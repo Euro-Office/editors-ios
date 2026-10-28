@@ -27,6 +27,10 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
     private var laidOutHeight: CGFloat = 0
     /// Points per millimeter at zoom 1
     private var scale: CGFloat = 1
+    /// Presentations: only this slide shows, the others lie hidden in its place (see SlidesController)
+    var shownPage: Int? {
+        didSet { if shownPage != oldValue { layoutPages() } }
+    }
 
     /// Called with each state the engine returns; `edited` if the command changed the document.
     var onState: ((_ state: EditorState, _ edited: Bool) -> Void)?
@@ -129,9 +133,18 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
             scale = max((width - 2 * Self.gap) / widestMm, minimumScale)
             layoutPages()
         }
+        if shownPage != nil { centerSlide() }
         // The keyboard came up: keep the cursor above it
         if bounds.height < laidOutHeight, isFirstResponder { revealCaret() }
         laidOutHeight = bounds.height
+    }
+
+    /// A slide that fits is in the middle of the space left, as in Keynote
+    private func centerSlide() {
+        let free = bounds.height - safeAreaInsets.top - safeAreaInsets.bottom - contentSize.height
+        let inset = max(0, (free / 2).rounded())
+        if contentInset.top != inset { contentInset.top = inset }
+        if free > 0, contentOffset.y != -adjustedContentInset.top { contentOffset.y = -adjustedContentInset.top }
     }
 
     private func layoutPages() {
@@ -146,7 +159,8 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
                 pageView.layer.shadowPath = UIBezierPath(rect: pageView.bounds).cgPath
                 pageView.resized()
             }
-            top += pageSize.height + Self.gap
+            pageView.isHidden = shownPage.map { $0 != pageView.page } ?? false
+            if shownPage == nil || pageView === pageViews.last { top += pageSize.height + Self.gap }
         }
         // Bounds and center, as the content view may be zoomed
         contentView.bounds = CGRect(x: 0, y: 0, width: contentWidth, height: top)
@@ -258,7 +272,7 @@ final class PageCanvasView: UIScrollView, UIScrollViewDelegate {
 
     /// The page under a point of the content view (the nearest one between pages) and the point on it in millimeters.
     func target(at point: CGPoint) -> (page: Int, xMm: Double, yMm: Double)? {
-        guard let page = pageViews.firstIndex(where: { point.y < $0.frame.maxY + Self.gap / 2 }) ?? pageViews.indices.last
+        guard let page = shownPage.flatMap({ pageViews.indices.contains($0) ? $0 : nil }) ?? pageViews.firstIndex(where: { point.y < $0.frame.maxY + Self.gap / 2 }) ?? pageViews.indices.last
         else { return nil }
         let frame = pageViews[page].frame
         return (page, Double((point.x - frame.minX) / scale), Double((point.y - frame.minY) / scale))

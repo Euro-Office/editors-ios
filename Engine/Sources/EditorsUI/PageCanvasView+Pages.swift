@@ -24,6 +24,7 @@ extension PageCanvasView {
     private static let kept = 2
 
     var visiblePages: Range<Int> {
+        if let shownPage { return pageViews.indices.contains(shownPage) ? shownPage..<(shownPage + 1) : 0..<0 }
         let visible = convert(bounds, to: contentView)
         let first = pageViews.firstIndex { $0.frame.maxY > visible.minY } ?? pageViews.count
         let end = pageViews[first...].firstIndex { $0.frame.minY >= visible.maxY } ?? pageViews.count
