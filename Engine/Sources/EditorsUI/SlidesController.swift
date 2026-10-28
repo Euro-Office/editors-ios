@@ -9,13 +9,14 @@ import UIKit
 /// shows the slides' thumbnails (a sidebar at the leading edge in regular widths, a strip at the
 /// bottom in compact ones). A tap on a thumbnail goes to its slide; while editing, a long press
 /// shows its menu (duplicate, skip, delete) and drags it to another place, and "+" adds a slide
-/// with a layout. Play shows the slideshow (SlideshowViewController).
+/// with a layout. Play shows the slideshow (SlideshowViewController). The presenter notes can
+/// show in a pane under the slide (the Slide tab), as in Keynote.
 @MainActor
-final class SlidesController: NSObject {
+final class SlidesController: NSObject, UITextViewDelegate {
 
-    /// Where the canvas starts and ends next to the navigator
+    /// Where the canvas starts and ends next to the navigator, above the notes
     var canvasLeading: NSLayoutXAxisAnchor { regular ? navigator.trailingAnchor : editor.view.leadingAnchor }
-    var canvasBottom: NSLayoutYAxisAnchor { regular ? editor.view.keyboardLayoutGuide.topAnchor : background.topAnchor }
+    var canvasBottom: NSLayoutYAxisAnchor { notesPane.topAnchor }
 
     private(set) lazy var playButton: UIBarButtonItem = {
         let item = UIBarButtonItem(title: String(localized: "Play"), image: UIImage(systemName: "play.fill"),
@@ -30,6 +31,8 @@ final class SlidesController: NSObject {
             // Narrow bars keep Done next to insert and format, as for documents
             playButton.isHidden = editing && !regular
             navigator.dragInteractionEnabled = editing
+            if !editing { notes.resignFirstResponder() }
+            notes.isEditable = editing
         }
     }
 
@@ -39,6 +42,12 @@ final class SlidesController: NSObject {
     private let navigator: UICollectionView
     private let background = UIView()
     private let addButton = UIButton(configuration: .gray())
+    private let model: InspectorModel
+    private let notesPane = UIView()
+    private let notes = UITextView()
+    private lazy var notesHidden = notesPane.heightAnchor.constraint(equalToConstant: 0)
+    /// The slide whose notes are edited
+    private var notesPage = 0
     private var slides: [SlideInfo] = []
     private var current = 0
     private var thumbnails: [Int: UIImage] = [:]
@@ -48,9 +57,10 @@ final class SlidesController: NSObject {
     private var refresh: Timer?
     private var thumbnailSize = CGSize.zero
 
-    init(editor: UIViewController, canvas: PageCanvasView) {
+    init(editor: UIViewController, canvas: PageCanvasView, model: InspectorModel) {
         self.editor = editor
         self.canvas = canvas
+        self.model = model
         regular = editor.traitCollection.horizontalSizeClass == .regular
         let layout = UICollectionViewFlowLayout()
         layout.scrollDirection = regular ? .vertical : .horizontal
@@ -80,12 +90,17 @@ final class SlidesController: NSObject {
         addButton.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in self?.layoutMenu(completion) }])
         addButton.isHidden = true
         layOut()
+        layOutNotes()
+        model.notesShown = false
+        model.showNotes = { [weak self] in self?.showNotes($0) }
     }
 
     /// For the next document
     func remove() {
         refresh?.invalidate()
-        [background, navigator, addButton].forEach { $0.removeFromSuperview() }
+        notes.resignFirstResponder()
+        model.showNotes = nil
+        [background, navigator, addButton, notesPane].forEach { $0.removeFromSuperview() }
     }
 
     private func layOut() {
@@ -141,6 +156,72 @@ final class SlidesController: NSObject {
         ])
     }
 
+    // MARK: - Notes
+
+    /// Between the slide and the strip or the keyboard, as wide as the slide's space
+    private func layOutNotes() {
+        let view = editor.view!
+        notesPane.backgroundColor = .systemBackground
+        notesPane.clipsToBounds = true
+        notesPane.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(notesPane)
+        notes.delegate = self
+        notes.font = .preferredFont(forTextStyle: .body)
+        notes.adjustsFontForContentSizeCategory = true
+        notes.backgroundColor = .clear
+        notes.isEditable = false
+        notes.accessibilityIdentifier = "slides.notes"
+        notes.accessibilityLabel = String(localized: "Presenter Notes")
+        let line = UIView()
+        line.backgroundColor = .separator
+        for subview in [line, notes] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            notesPane.addSubview(subview)
+        }
+        // A quarter of the height, enough for some lines in landscape too
+        let height = notesPane.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.25)
+        height.priority = .defaultHigh
+        notesHidden.isActive = true
+        NSLayoutConstraint.activate([
+            height,
+            notesPane.bottomAnchor.constraint(equalTo: regular ? view.keyboardLayoutGuide.topAnchor : background.topAnchor),
+            notesPane.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            notesPane.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+            line.topAnchor.constraint(equalTo: notesPane.topAnchor),
+            line.leadingAnchor.constraint(equalTo: notesPane.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: notesPane.trailingAnchor),
+            line.heightAnchor.constraint(equalToConstant: 0.5),
+            notes.topAnchor.constraint(equalTo: line.bottomAnchor),
+            notes.bottomAnchor.constraint(equalTo: notesPane.bottomAnchor),
+            notes.leadingAnchor.constraint(equalTo: notesPane.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            notes.trailingAnchor.constraint(equalTo: notesPane.safeAreaLayoutGuide.trailingAnchor, constant: -8)
+        ])
+    }
+
+    private func showNotes(_ shown: Bool) {
+        model.notesShown = shown
+        if !shown { notes.resignFirstResponder() }
+        showNotesText()
+        editor.view.layoutIfNeeded()
+        notesHidden.isActive = !shown
+        UIView.animate(withDuration: 0.3) { self.editor.view.layoutIfNeeded() }
+    }
+
+    /// The current slide's notes, unless they are being edited
+    private func showNotesText() {
+        guard !notes.isFirstResponder, slides.indices.contains(current) else { return }
+        notesPage = current
+        if notes.text != slides[current].notes { notes.text = slides[current].notes }
+    }
+
+    /// Each change goes to the engine, so that the document has it when it is saved
+    func textViewDidChange(_ textView: UITextView) {
+        let text = notes.text ?? "", page = notesPage
+        guard slides.indices.contains(page), text != slides[page].notes else { return }
+        slides[page].notes = text
+        run(on: page) { try $0.setNotes(text) }
+    }
+
     // MARK: - State
 
     /// Each state of the engine: the canvas shows the current slide, changed slides get new thumbnails.
@@ -164,6 +245,7 @@ final class SlidesController: NSObject {
             current = page
             navigator.reconfigureItems(at: [old, page].filter { $0 < slides.count }.map { IndexPath(item: $0, section: 0) })
             if page < slides.count { revealCurrent(animated: true) }
+            showNotesText()
         }
     }
 
@@ -181,6 +263,7 @@ final class SlidesController: NSObject {
                 self.slides = slides
                 navigator.reloadData()
                 if current < slides.count { revealCurrent(animated: false) }
+                showNotesText()
             }
         }
     }
@@ -201,6 +284,7 @@ final class SlidesController: NSObject {
                 guard let self else { return }
                 let reload = slides.count != self.slides.count
                 self.slides = slides
+                showNotesText()
                 if reload { return navigator.reloadData() }
                 navigator.reconfigureItems(at: changed.filter { $0 < slides.count }.map { IndexPath(item: $0, section: 0) })
             }
@@ -246,13 +330,12 @@ final class SlidesController: NSObject {
         EngineThread.shared.async { [session = canvas.session, document = canvas.document] in
             let layouts = (try? session.layouts()) ?? []
             let previews = (try? session.previews("layouts")) ?? []
-            let images = previews.indices.map { index in
-                render(document, page: -1 - index, pageWidth: width, pageHeight: height, x: 0, y: 0, width: width, height: height, kind: "layout")
-            }
+            let images = Dictionary(previews.enumerated().map { index, preview in
+                (preview.id, render(document, page: -1 - index, pageWidth: width, pageHeight: height, x: 0, y: 0, width: width, height: height, kind: "layout"))
+            }, uniquingKeysWith: { first, _ in first })
             DispatchQueue.main.async { [weak self] in
-                // The previews are the layouts' pictures, in their order
-                completion(layouts.enumerated().map { index, layout in
-                    let image = images.indices.contains(index) ? images[index] : nil
+                completion(layouts.map { layout in
+                    let image = images[String(layout.index)] ?? nil
                     let action = UIAction(title: layout.name.isEmpty ? String(localized: "Slide") : layout.name,
                                           image: image.map { UIImage(cgImage: $0, scale: scale, orientation: .up) }) { _ in
                         self?.canvas.run(edit: true) { try $0.addSlide(layoutIndex: layout.index) }
@@ -284,15 +367,34 @@ final class SlidesController: NSObject {
     private func play() {
         let session = canvas.session
         let start = current
+        notes.resignFirstResponder()
+        // Phones turn for the slideshow and back after it
+        let orientation = editor.view.window?.windowScene?.interfaceOrientation
         EngineThread.shared.async { [document = canvas.document] in
             let slides = (try? session.slides()) ?? []
             DispatchQueue.main.async { [weak self] in
                 guard let self, !slides.isEmpty else { return }
                 let show = SlideshowViewController(document: document, slides: slides, start: start,
                                                    slideSize: document.pageSize(at: 0))
+                show.onEnd = { [weak self] in self?.restore(orientation) }
                 editor.present(show, animated: true)
             }
         }
+    }
+}
+
+extension SlidesController {
+    private func restore(_ orientation: UIInterfaceOrientation?) {
+        guard let orientation, orientation != .unknown, let scene = editor.view.window?.windowScene,
+              scene.interfaceOrientation != orientation else { return }
+        let mask: UIInterfaceOrientationMask = switch orientation {
+        case .portraitUpsideDown: .portraitUpsideDown
+        case .landscapeLeft: .landscapeLeft
+        case .landscapeRight: .landscapeRight
+        default: .portrait
+        }
+        editor.setNeedsUpdateOfSupportedInterfaceOrientations()
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
     }
 }
 

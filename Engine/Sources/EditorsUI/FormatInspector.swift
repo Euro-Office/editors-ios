@@ -4,6 +4,7 @@
 #if os(iOS)
 import EditorsEngine
 import SwiftUI
+import UIKit
 
 /// What the format inspector and the insert popover show and do: the editor's state, the lists
 /// the engine has (fonts, styles, colors) and its commands (see EditorInspector).
@@ -21,12 +22,24 @@ final class InspectorModel {
     @ObservationIgnored var showFunctions: (() -> Void)?
     /// Reads from the engine, on its thread (nil without a document)
     @ObservationIgnored var query: (@escaping (EditorSession?) -> Void) -> Void = { $0(nil) }
+    /// Pictures of the engine's choices (`EditorSession.previews`) `width` points wide
+    @ObservationIgnored var previews: (_ kind: String, _ width: CGFloat, _ done: @escaping ([PreviewImage]) -> Void) -> Void = { $2([]) }
+    /// Presentations: the notes pane under the slide
+    var notesShown = false
+    @ObservationIgnored var showNotes: ((Bool) -> Void)?
 
     /// The text's format, in spreadsheets the active cell's
     var format: TextFormat { state?.sheet.map { TextFormat(cell: $0.cellFormat) } ?? state?.format ?? TextFormat() }
     var toolbar: ToolbarState? { state?.toolbar }
 
     func run(_ command: @escaping (EditorSession) throws -> EditorState) { perform(command) }
+}
+
+/// A choice of `EditorSession.previews` with its picture
+struct PreviewImage: Identifiable {
+    let preview: EditorsKit.Preview
+    let image: UIImage?
+    var id: String { preview.id }
 }
 
 /// The format inspector, like Pages': tabs for the selection's text and paragraphs, and for
@@ -52,26 +65,18 @@ struct FormatInspectorView: View {
         let isSheet = model.state?.sheet != nil
         switch model.state?.selectionKind ?? .text {
         case .text where isSheet: return [.cell, .text]
-        case .drawing where isSheet, .chart where isSheet: return [.drawing, .text]
         case .text: return [.text, .paragraph]
+        // Pictures have no text
+        case .picture: return [.drawing]
+        case .shape where isSheet, .chart where isSheet, .table where isSheet: return [.drawing, .text]
         case .table: return [.table, .text, .paragraph]
-        case .drawing, .chart: return [.drawing, .text, .paragraph]
+        case .shape, .chart: return [.drawing, .text, .paragraph]
         }
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker(String(localized: "Format"), selection: $tab) {
-                        ForEach(tabs, id: \.self) { Text(title($0)).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("inspector.tabs")
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-
                 switch tab {
                 case .text: TextPanel(model: model)
                 case .paragraph: ParagraphPanel(model: model)
@@ -82,6 +87,19 @@ struct FormatInspectorView: View {
                 }
             }
             .listSectionSpacing(.compact)
+            // The tabs right under the title and in place while the panel scrolls, as in Pages: a
+            // first section of the form would leave a section header's gap above them
+            .contentMargins(.top, 12, for: .scrollContent)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Picker(String(localized: "Format"), selection: $tab) {
+                    ForEach(tabs, id: \.self) { Text(title($0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("inspector.tabs")
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(Color(.systemGroupedBackground))
+            }
             .navigationTitle(String(localized: "Format"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -103,8 +121,11 @@ struct FormatInspectorView: View {
         case .cell: return String(localized: "Cell")
         case .slide: return String(localized: "Slide")
         case .drawing:
-            if model.state?.selectionKind == .chart { return String(localized: "Chart") }
-            return model.drawing?.textDirection == nil ? String(localized: "Picture") : String(localized: "Shape")
+            switch model.state?.selectionKind {
+            case .chart: return String(localized: "Chart")
+            case .picture: return String(localized: "Picture")
+            default: return String(localized: "Shape")
+            }
         }
     }
 }
@@ -279,13 +300,118 @@ private struct TablePanel: View {
         (.deleteTable, "trash", String(localized: "Delete Table"))
     ]
 
+    private static let sides: [(TableBorderSide, String)] = [
+        (.top, String(localized: "Top")), (.bottom, String(localized: "Bottom")), (.left, String(localized: "Left")),
+        (.right, String(localized: "Right")), (.insideH, String(localized: "Inside Horizontal")), (.insideV, String(localized: "Inside Vertical"))
+    ]
+
+    @State private var styleNames: [String: String] = [:]
+
     var body: some View {
+        if let table = model.format.table {
+            Section {
+                NavigationLink {
+                    PreviewGrid(model: model, kind: "tableStyles", title: String(localized: "Table Style"), width: 100,
+                                selected: { model.format.table?.style }) { id in
+                        model.run { try $0.setTableStyle(id) }
+                    }
+                } label: {
+                    LabeledContent(String(localized: "Table Style"), value: styleNames[table.style] ?? "")
+                }
+                .accessibilityIdentifier("inspector.table.style")
+            }
+            .task(id: table.style) { await loadStyleNames() }
+        }
         Section {
             ForEach(Self.actions, id: \.0) { action, icon, title in
                 Button(title, systemImage: icon) { model.run { try $0.tableAction(action) } }
                     .foregroundStyle(action == .deleteTable ? .red : .primary)
                     .accessibilityIdentifier("inspector.table.\(action.rawValue)")
             }
+        }
+        if let table = model.format.table {
+            // ponytail: shown only, the engine has no commands to set cell fills and borders yet
+            Section(String(localized: "Cells")) {
+                LabeledContent(String(localized: "Fill")) { ColorValue(color: table.cellFill) }
+                    .accessibilityIdentifier("inspector.table.fill")
+            }
+            Section(String(localized: "Borders")) {
+                ForEach(Self.sides, id: \.0) { side, title in
+                    LabeledContent(title) { ColorValue(color: table.borders[side]?.color ?? "", widthMm: table.borders[side]?.widthMm) }
+                        .accessibilityIdentifier("inspector.table.border.\(side.rawValue)")
+                }
+            }
+        }
+    }
+
+    private func loadStyleNames() async {
+        guard styleNames.isEmpty else { return }
+        let previews: [EditorsKit.Preview] = await withCheckedContinuation { continuation in
+            model.query { continuation.resume(returning: (try? $0?.previews("tableStyles")) ?? []) }
+        }
+        styleNames = Dictionary(previews.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// A color of the selection: "RRGGBB", "" for none, nil when the selected parts differ; a border's width
+private struct ColorValue: View {
+    let color: String?
+    var widthMm: Double?
+
+    var body: some View {
+        if let color, !color.isEmpty {
+            HStack {
+                if let widthMm { Text("\((widthMm * 72 / 25.4).formatted(.number.precision(.fractionLength(0...1)))) pt") }
+                Circle().fill(Color(hex: color)).overlay(Circle().strokeBorder(Color(.separator))).frame(width: 22, height: 22)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityValue(color)
+        } else {
+            Text(color == nil ? String(localized: "Mixed") : String(localized: "None"))
+        }
+    }
+}
+
+/// Pictures of the engine's choices (table styles, designs) to pick from
+struct PreviewGrid: View {
+    let model: InspectorModel
+    let kind: String, title: String, width: CGFloat
+    /// The id of the current choice, if the engine knows it
+    var selected: () -> String? = { nil }
+    let pick: (String) -> Void
+    @State private var items: [PreviewImage]?
+
+    var body: some View {
+        ScrollView {
+            if let items {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: width), spacing: 12)], spacing: 12) {
+                    ForEach(items) { item in
+                        let isSelected = item.id == selected()
+                        Button { pick(item.id) } label: {
+                            VStack(spacing: 4) {
+                                Group {
+                                    if let image = item.image { Image(uiImage: image).resizable().scaledToFit() } else { Color.white.aspectRatio(1.4, contentMode: .fit) }
+                                }
+                                .clipShape(.rect(cornerRadius: 4))
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(isSelected ? Color.accentColor : Color(.separator), lineWidth: isSelected ? 3 : 0.5))
+                                Text(item.preview.name).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(item.preview.name)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityIdentifier("inspector.\(kind).\(item.id)")
+                    }
+                }
+                .padding()
+            } else {
+                ProgressView().padding()
+            }
+        }
+        .navigationTitle(title)
+        .task {
+            guard items == nil else { return }
+            items = await withCheckedContinuation { continuation in model.previews(kind, width) { continuation.resume(returning: $0) } }
         }
     }
 }
