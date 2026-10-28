@@ -32,6 +32,7 @@ public final class EditorViewController: UIDocumentViewController {
     private var tempDirectory = URL.temporaryDirectory
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private var canvas: PageCanvasView?
+    private lazy var inspector = EditorInspector(editor: self)
     private lazy var backButton = UIBarButtonItem(
         title: String(localized: "Documents"), image: UIImage(systemName: "chevron.backward"),
         primaryAction: UIAction { [weak self] _ in self?.leave() })
@@ -139,6 +140,7 @@ public final class EditorViewController: UIDocumentViewController {
         undoButton.isHidden = !editing
         redoButton.isHidden = !editing
         editButtonItem.accessibilityIdentifier = editing ? "editor.done" : "editor.edit"
+        inspector.setEditing(editing)
     }
 
     private func open() {
@@ -187,7 +189,7 @@ public final class EditorViewController: UIDocumentViewController {
         NSLayoutConstraint.activate([
             canvas.topAnchor.constraint(equalTo: view.topAnchor),
             canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: inspector.sidebarGuide.leadingAnchor),
             canvas.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
         ])
         canvas.onState = { [weak self] state, edited in self?.update(state, edited: edited) }
@@ -195,6 +197,7 @@ public final class EditorViewController: UIDocumentViewController {
         // The bars' blur follows the canvas, which isn't the root view
         setContentScrollView(canvas)
         canvas.apply(state)
+        inspector.attach(canvas)
 
         // Spreadsheets and PDFs are edited in later versions
         let editable = writableFormats.contains(format) && state.sheet == nil && state.pdf == nil
@@ -213,9 +216,9 @@ public final class EditorViewController: UIDocumentViewController {
         #endif
     }
 
-    /// As in Pages: back, undo and redo at the leading edge, Edit or Read-Only at the trailing one,
-    /// the tools in the middle on iPad. On iPhone redo and the tools are in the overflow menu, so
-    /// that Done keeps its place.
+    /// As in Pages: back, undo and redo at the leading edge, insert, format and Edit or Read-Only at
+    /// the trailing one, the tools in the middle on iPad. On iPhone redo and the tools are in the
+    /// overflow menu, so that Done keeps its place.
     private func layOutBar(editable: Bool) {
         let compact = traitCollection.horizontalSizeClass == .compact
         navigationItem.leadingItemGroups = [.fixedGroup(items: [backButton]), .fixedGroup(items: compact ? [undoButton] : [undoButton, redoButton])]
@@ -223,7 +226,7 @@ public final class EditorViewController: UIDocumentViewController {
         // ponytail: laid out once per document, a size class change (split view) keeps the layout
         navigationItem.centerItemGroups = (compact ? [redoButton.creatingFixedGroup()] : [])
             + [findButton.creatingMovableGroup(customizationIdentifier: "find")]
-        navigationItem.trailingItemGroups = [.fixedGroup(items: [editable ? editButtonItem : readOnlyButton])]
+        navigationItem.trailingItemGroups = [.fixedGroup(items: editable ? [inspector.insertButton, inspector.formatButton, editButtonItem] : [readOnlyButton])]
     }
 
     // MARK: - Title menu: export and print
@@ -350,6 +353,7 @@ public final class EditorViewController: UIDocumentViewController {
     private func update(_ state: EditorState, edited: Bool) {
         undoButton.isEnabled = state.toolbar.canUndo
         redoButton.isEnabled = state.toolbar.canRedo
+        inspector.update(state)
         if edited && state.modified { onChange?() }
     }
 
