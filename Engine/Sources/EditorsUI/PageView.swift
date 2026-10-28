@@ -31,6 +31,7 @@ final class PageView: UIView {
         self.page = page
         super.init(frame: .zero)
         backgroundColor = .white
+        accessibilityIdentifier = "editor.page.\(page)"
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.2
         layer.shadowRadius = 4

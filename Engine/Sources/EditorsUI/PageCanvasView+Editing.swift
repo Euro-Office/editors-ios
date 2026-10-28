@@ -7,9 +7,10 @@ import UIKit
 import UniformTypeIdentifiers
 
 /// Editing as in Pages: a tap places the cursor (and shows the edit menu when it is on the
-/// cursor), a double tap selects a word, a long press and drag selects from where it started,
-/// Shift-tap extends the selection, a tap on a misspelled word shows its suggestions. Keys and
-/// the edit menu's commands go to the engine.
+/// cursor), a double tap selects a word, a long press shows the loupe (UITextInteraction, see
+/// PageCanvasView+TextInput) or drags a selected picture or shape, Shift-tap extends the
+/// selection, a tap on a misspelled word shows its suggestions. Keys and the edit menu's
+/// commands go to the engine.
 extension PageCanvasView {
 
     func addGestures() {
@@ -18,7 +19,15 @@ extension PageCanvasView {
         addGestureRecognizer(doubleTap)
         // Not waiting for a double tap: the cursor moves right away, as in Pages
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(longPressed)))
+        longPress.addTarget(self, action: #selector(longPressed))
+        addGestureRecognizer(longPress)
+    }
+
+    /// A long press selects in text the keyboard doesn't see and moves pictures and shapes;
+    /// UITextInteraction's loupe takes it elsewhere
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        guard recognizer === longPress else { return super.gestureRecognizerShouldBegin(recognizer) }
+        return !interactionShouldBegin(textInteraction, at: recognizer.location(in: self))
     }
 
     override var canBecomeFirstResponder: Bool { editing }
@@ -53,8 +62,7 @@ extension PageCanvasView {
         }, then: { [weak self] _ in self?.showEditMenu(at: point) })
     }
 
-    // ponytail: no loupe, handles or scrolling at the edges while dragging; UITextInteraction
-    // brings them once the keyboard sees the text (M2b)
+    // ponytail: no scrolling at the edges while dragging
     @objc private func longPressed(_ recognizer: UILongPressGestureRecognizer) {
         let point = recognizer.location(in: contentView)
         guard editing, let target = target(at: point) else { return }
