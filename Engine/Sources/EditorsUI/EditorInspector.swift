@@ -53,6 +53,10 @@ final class EditorInspector: NSObject, UIAdaptivePresentationControllerDelegate,
         model.perform = { [weak self] command in
             self?.canvas?.run(edit: true, command)
         }
+        model.query = { [weak self] read in
+            guard let session = self?.canvas?.session else { return read(nil) }
+            EngineThread.shared.async { read(session) }
+        }
     }
 
     func attach(_ canvas: PageCanvasView) {

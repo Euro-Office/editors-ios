@@ -19,6 +19,8 @@ final class InspectorModel {
     @ObservationIgnored var perform: (@escaping (EditorSession) throws -> EditorState) -> Void = { _ in }
     /// Spreadsheets: shows the functions to insert into the active cell
     @ObservationIgnored var showFunctions: (() -> Void)?
+    /// Reads from the engine, on its thread (nil without a document)
+    @ObservationIgnored var query: (@escaping (EditorSession?) -> Void) -> Void = { $0(nil) }
 
     /// The text's format, in spreadsheets the active cell's
     var format: TextFormat { state?.sheet.map { TextFormat(cell: $0.cellFormat) } ?? state?.format ?? TextFormat() }
@@ -31,13 +33,22 @@ final class InspectorModel {
 /// the table, shape, picture or chart it is in.
 struct FormatInspectorView: View {
 
-    enum Tab: Hashable { case text, paragraph, table, drawing, cell }
+    enum Tab: Hashable { case text, paragraph, table, drawing, cell, slide }
 
     @Bindable var model: InspectorModel
     var onClose: () -> Void
     @State private var tab = Tab.text
 
     private var tabs: [Tab] {
+        // Presentations: the slide's tab, first while nothing is selected
+        if let state = model.state, state.currentPage >= 0 {
+            if state.cursor == nil && state.drawings.isEmpty && state.selection.isEmpty { return [.slide] }
+            return selectionTabs + [.slide]
+        }
+        return selectionTabs
+    }
+
+    private var selectionTabs: [Tab] {
         let isSheet = model.state?.sheet != nil
         switch model.state?.selectionKind ?? .text {
         case .text where isSheet: return [.cell, .text]
@@ -67,6 +78,7 @@ struct FormatInspectorView: View {
                 case .table: TablePanel(model: model)
                 case .drawing: DrawingPanel(model: model)
                 case .cell: CellPanel(model: model)
+                case .slide: SlidePanel(model: model)
                 }
             }
             .listSectionSpacing(.compact)
@@ -89,6 +101,7 @@ struct FormatInspectorView: View {
         case .paragraph: return String(localized: "Paragraph")
         case .table: return String(localized: "Table")
         case .cell: return String(localized: "Cell")
+        case .slide: return String(localized: "Slide")
         case .drawing:
             if model.state?.selectionKind == .chart { return String(localized: "Chart") }
             return model.drawing?.textDirection == nil ? String(localized: "Picture") : String(localized: "Shape")
